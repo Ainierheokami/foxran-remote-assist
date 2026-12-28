@@ -164,7 +164,8 @@ namespace FoxranAssist
     sealed unsafe class Eye : IDisposable
     {
         const uint Unpainted = 0x00FD01FE;
-        readonly Duplicate card;
+        readonly Duplicate desk;
+        readonly Peek peek;
         Surface now, last, small;
         Box lastRect;
         bool still;          // 显卡说没变，这次没有重新抓
@@ -174,8 +175,40 @@ namespace FoxranAssist
         readonly MemoryStream packed = new MemoryStream(400000);
         static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().First(one => one.FormatID == ImageFormat.Jpeg.Guid);
 
-        /// <summary>steady：要一直看着的，先试显卡那种抓法；只抓一两张的不值得开。</summary>
-        public Eye(bool steady = false) { if (steady) card = new Duplicate(); }
+#if TESTS
+        /// <summary>测试用：关掉某种抓法，看实际用的是哪种。</summary>
+        public static bool NoDesk, NoPeek;
+        public string How = "";
+        public Peek Peeking { get { return peek; } }
+#endif
+
+        /// <summary>steady：要一直看着的，先试从显卡和系统直接拿；只抓一两张的不值得开。</summary>
+        public Eye(bool steady = false)
+        {
+            if (!steady) return;
+            desk = new Duplicate();
+            peek = new Peek();
+#if TESTS
+            if (NoDesk) desk = null;
+            if (NoPeek) peek = null;
+#endif
+        }
+
+        [System.Diagnostics.Conditional("TESTS")]
+        void Note(string how)
+        {
+#if TESTS
+            How = how;
+#endif
+        }
+
+        /// <summary>读回来之前先在显卡上缩到多大。显卡不会缩，或者还要在原图上涂东西，就不缩。</summary>
+        void Size(Card card, Box box, int max, out int wide, out int high)
+        {
+            wide = box.W;
+            high = box.H;
+            if (max > 0 && card.Shrinks && Own.MustPaint.Empty) View.Fit(box.W, box.H, max, out wide, out high);
+        }
 
         void Ready(int w, int h)
         {
@@ -185,26 +218,43 @@ namespace FoxranAssist
             now = new Surface(w, h);
         }
 
-        /// <summary>桌面上的一块，看到什么是什么。抓不到（多半是锁屏）返回 false。mayRest：没变就不用给像素，Changed 会说没变。</summary>
-        public bool Screen(Box box, bool mayRest = false)
+        /// <summary>
+        /// 桌面上的一块，看到什么是什么。抓不到（多半是锁屏）返回 false。
+        /// mayRest：没变就不用给像素，Changed 会说没变。max：反正要缩到这么大，能先缩就先缩。wait：没有新画面时最多等几毫秒。
+        /// </summary>
+        public bool Screen(Box box, bool mayRest = false, int max = 0, int wait = 0)
         {
             still = false;
             Box cover = Own.MustPaint;
-            Duplicate.Got got = card == null ? Duplicate.Got.No : card.Next(box);
+            Got got = desk == null ? Got.No : desk.Next(box, wait);
 #if TESTS
-            if (got != Duplicate.Got.No) Speed.Card++;
+            if (got != Got.No) Speed.Card++;
 #endif
-            if (got == Duplicate.Got.Same && mayRest && cover.Empty && !lastPart.Empty && lastRect.Same(box))
+            if (got == Got.Same && mayRest && cover.Empty && !lastPart.Empty && lastRect.Same(box))
             {
                 still = true;
                 Rect = box;
                 return true;
             }
-            Ready(box.W, box.H);
-            if (got == Duplicate.Got.No || !card.Read(box, now)) { if (!Blit(box)) return false; }
-            if (!cover.Empty) now.Fill(cover.Shift(-box.X, -box.Y), 0xFF8A8A8E);
-            part = new Box(0, 0, box.W, box.H);
             Rect = box;
+            if (got != Got.No)
+            {
+                int wide, high;
+                Size(desk.Card, box, max, out wide, out high);
+                Ready(wide, high);
+                part = new Box(0, 0, wide, high);
+                if (desk.Read(box, wide, high, now))
+                {
+                    Note(wide < box.W ? "显卡拿桌面，显卡缩" : "显卡拿桌面");
+                    if (!cover.Empty) now.Fill(cover.Shift(-box.X, -box.Y), 0xFF8A8A8E);
+                    return true;
+                }
+            }
+            Ready(box.W, box.H);
+            part = new Box(0, 0, box.W, box.H);
+            if (!Blit(box)) return false;
+            Note("BitBlt");
+            if (!cover.Empty) now.Fill(cover.Shift(-box.X, -box.Y), 0xFF8A8A8E);
             return true;
         }
 
@@ -219,12 +269,36 @@ namespace FoxranAssist
             return ok;
         }
 
-        /// <summary>只要那个窗口自己的内容，让系统单独画一份，被挡住也不会带进别的窗口。</summary>
-        public bool Window(IntPtr window)
+        /// <summary>只要那个窗口自己的内容，被挡住也不会带进别的窗口。先问系统要现成的，没有就让窗口重画一份。</summary>
+        public bool Window(IntPtr window, int max = 0, int wait = 0)
         {
             Win.Edges outer;
             still = false;
-            if (!Win.IsWindow(window)) throw new Wrong("窗口已经关了");
+            if (!Win.IsWindow(window)) { if (peek != null) peek.Close(); throw new Wrong("窗口已经关了"); }
+            if (peek != null && !Win.IsIconic(window))
+            {
+                Box bounds = Win.Bounds(window);
+                Got got = peek.Next(window, bounds, wait);
+                if (got == Got.Same && !lastPart.Empty && lastRect.Same(bounds))
+                {
+                    still = true;
+                    Rect = bounds;
+                    return true;
+                }
+                if (got != Got.No)
+                {
+                    int wide, high;
+                    Size(peek.Card, bounds, max, out wide, out high);
+                    Ready(wide, high);
+                    if (peek.Read(new Box(0, 0, bounds.W, bounds.H), wide, high, now))
+                    {
+                        Note(wide < bounds.W ? "窗口抓取，显卡缩" : "窗口抓取");
+                        part = new Box(0, 0, wide, high);
+                        Rect = bounds;
+                        return true;
+                    }
+                }
+            }
             if (Win.IsIconic(window) || Win.IsHungAppWindow(window) || !Win.GetWindowRect(window, out outer) || outer.Box.Empty) return false;  // 卡住的窗口会把我们也拖住
             Box all = outer.Box, seen = Win.Bounds(window).Cut(all);
             if (seen.Empty) return false;
@@ -242,6 +316,7 @@ namespace FoxranAssist
             part = new Box(seen.X - all.X, seen.Y - all.Y, seen.W, seen.H);
             if (maybeSmall && Untouched(all.W * dpi / monitor + 2, all.H * dpi / monitor + 2)) part = new Box(part.X * dpi / monitor, part.Y * dpi / monitor, Math.Max(1, part.W * dpi / monitor), Math.Max(1, part.H * dpi / monitor));
             Rect = seen;
+            Note("PrintWindow");
             return true;
         }
 
@@ -346,7 +421,8 @@ namespace FoxranAssist
         {
             foreach (Surface one in new[] { now, last, small }) if (one != null) one.Dispose();
             now = last = small = null;
-            if (card != null) card.Dispose();
+            if (desk != null) desk.Dispose();
+            if (peek != null) peek.Dispose();
         }
     }
 

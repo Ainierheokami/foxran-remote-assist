@@ -79,6 +79,10 @@ jobs:
           Start-Sleep 2
           ./out/AssistTests.exe island shots
           $island = $LASTEXITCODE
+          ./out/AssistTests.exe card
+          $island += $LASTEXITCODE
+          ./out/AssistTests.exe speed shots/speed.txt
+          $island += $LASTEXITCODE
           python -m pip install --quiet --require-hashes --only-binary :all: -r windows/tests/requirements.txt
           if ($LASTEXITCODE) { exit 1 }
           python windows/tests/loop.py out --desktop

@@ -34,7 +34,8 @@ namespace FoxranAssist
         public Box Target { get { lock (gate) return target; } }
         public bool Lost { get { lock (gate) return lost; } set { lock (gate) lost = value; } }
 
-        public bool Grab(Eye eye)
+        /// <summary>wait：没有新画面时最多等几毫秒。</summary>
+        public bool Grab(Eye eye, int wait = 0)
         {
 #if TESTS
             // 测试里的假锁屏只是换了个桌面，窗口还抓得到；这样装得和真锁屏一样
@@ -43,11 +44,11 @@ namespace FoxranAssist
             if (Window != IntPtr.Zero)
             {
                 bool ok = false;
-                try { ok = eye.Window(Window); }
+                try { ok = eye.Window(Window, Spec.Max, wait); }
                 finally { Lost = !ok; }
                 return ok;
             }
-            return Spec.Mode == "target" ? Follow(eye) : eye.Screen(Desktop.Where(Spec), true);
+            return Spec.Mode == "target" ? Follow(eye) : eye.Screen(Desktop.Where(Spec), true, Spec.Max, wait);
         }
 
         bool Follow(Eye eye)
@@ -480,7 +481,7 @@ namespace FoxranAssist
             if (now != null) first = null;
             Frame last = null;
             Spot pointer = new Spot();
-            bool fresh = true;  // 连上、换画面后的第一帧一定带图
+            bool fresh = true, moving = false;  // fresh：连上、换画面后的第一帧一定带图
             long busyAt = Now, sentAt = 0, excusedAt = -10000;
             double due = Now;
             byte[] packet = new byte[300000];
@@ -527,8 +528,12 @@ namespace FoxranAssist
                     }
                 }
                 if (!seen)
-                    try { seen = now.Grab(eye); }
+                {
+                    // 画面正在动，而这一刻刚好还没有新的：等一小会儿，别空过一拍
+                    int wait = moving && Now - due < 5 ? (int)Math.Min(12, 500.0 / now.Spec.Fps) : 0;
+                    try { seen = now.Grab(eye, wait); }
                     catch (Wrong) { now.Lost = true; }  // 窗口关了、屏幕拔了，停在最后那张
+                }
                 if (last == null && !seen && Now - excusedAt >= 5000)
                 {
                     // 一张都还没发出去：隔几秒说一声还在等，不然服务器以为断了
@@ -539,6 +544,7 @@ namespace FoxranAssist
                 Spot at;
                 bool hasPointer = Win.GetCursorPos(out at);
                 bool changed = seen && (fresh || last == null || !eye.Rect.Same(last.Rect) || eye.Changed()), moved = hasPointer && (at.X != pointer.X || at.Y != pointer.Y);
+                moving = changed;
                 long tick = Now;
 #if TESTS
                 grabbing = clock.Elapsed.TotalMilliseconds - grabbing;
@@ -600,14 +606,16 @@ namespace FoxranAssist
         static int count;
         /// <summary>从显卡拿到了几次。</summary>
         public static int Card;
+        /// <summary>系统合成了几帧。</summary>
+        public static int Composed;
         static double grab, pack, send;
         static long bytes;
         public static void Note(double see, double work, double wait, int size) { count++; grab += see; pack += work; send += wait; bytes += size; }
         public static string Say()
         {
             int n = Math.Max(1, count);
-            string text = count + " 帧（问显卡 " + Card + " 次），每帧抓屏和比较 " + (grab / n).ToString("0.0") + " ms，缩小和压缩 " + (pack / n).ToString("0.0") + " ms，发送 " + (send / n).ToString("0.0") + " ms，" + bytes / n / 1024 + " KB";
-            count = Card = 0; grab = pack = send = 0; bytes = 0;
+            string text = count + " 帧（问显卡 " + Card + " 次，系统合成 " + Composed + " 帧），每帧抓屏和比较 " + (grab / n).ToString("0.0") + " ms，缩小和压缩 " + (pack / n).ToString("0.0") + " ms，发送 " + (send / n).ToString("0.0") + " ms，" + bytes / n / 1024 + " KB";
+            count = Card = Composed = 0; grab = pack = send = 0; bytes = 0;
             return text;
         }
     }

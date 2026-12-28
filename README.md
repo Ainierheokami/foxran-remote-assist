@@ -61,6 +61,8 @@ powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Out 输出目录 -Te
 python windows\tests\loop.py 输出目录             # 窗口开在看不见的桌面上，不动鼠标、不截屏
 python windows\tests\loop.py 输出目录 --desktop   # 另外真的截屏、点击、打字、测速
 输出目录\AssistTests.exe island 图片目录          # 状态条的各种样子
+输出目录\AssistTests.exe card                     # 显卡和窗口抓取那几条路对不对、退不退得回来
+输出目录\AssistTests.exe speed 结果.txt          # 测速，约一分钟，只抓屏、缩小、压缩，不动鼠标键盘；会开一个全屏的会动的窗口，测完自己关
 ```
 
 后两条会占用鼠标键盘，只在没人用的机器上跑；GitHub Actions 每次都会跑，图片在构建结果里。

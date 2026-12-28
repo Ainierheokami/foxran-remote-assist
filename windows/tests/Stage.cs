@@ -187,7 +187,10 @@ namespace FoxranAssist
                 case "size": ClientSize = new Size(int.Parse(part[1]), int.Parse(part[2])); break;
                 case "text": Tell("text", "=" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(box.Text))); return;
                 case "painted": Tell("painted", painted.ToString()); return;
-                case "clear": box.Text = ""; break;
+                case "add": box.Text += part[1]; break;
+                case "caret": box.Controls.Add(new WinForms.Panel { Left = 200, Top = 50, Width = 1, Height = 16, BackColor = Color.Black }); break;
+                case "restore": WindowState = WinForms.FormWindowState.Normal; break;
+                case "clear": box.Text = ""; box.Controls.Clear(); break;
                 case "reset": light.BackColor = Color.LightGray; light.Text = "没点"; break;
                 case "badge": badge.Visible = part[1] == "on"; break;
                 case "color": BackColor = Color.FromName(part[1]); foreach (WinForms.Control one in Controls) one.Visible = false; break;

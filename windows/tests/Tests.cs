@@ -48,6 +48,8 @@ namespace FoxranAssist
                 case "target": return Target.Run(args[1]);
                 case "poke": return Target.Poke(args.Skip(1).ToArray());
                 case "island": return IslandShots.Run(args[1]);
+                case "card": return CardChecks.Run();
+                case "speed": return Bench.Run(args.Length > 1 ? args[1] : "测速结果.txt");
             }
             Units();
             Wire();
