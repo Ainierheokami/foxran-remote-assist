@@ -44,7 +44,7 @@ namespace FoxranAssist
                 finally { Lost = !ok; }
                 return ok;
             }
-            return Spec.Mode == "target" ? Follow(eye) : eye.Screen(Desktop.Where(Spec));
+            return Spec.Mode == "target" ? Follow(eye) : eye.Screen(Desktop.Where(Spec), true);
         }
 
         bool Follow(Eye eye)
@@ -430,7 +430,7 @@ namespace FoxranAssist
         {
             try
             {
-                using (var eye = new Eye())
+                using (var eye = new Eye(true))
                 using (var beat = new Beat())
                 {
                     if (first == null) first = new View();
@@ -477,6 +477,7 @@ namespace FoxranAssist
                             Win.ShowWindow(tried.Window, 9);
                             stopped.WaitOne(350);
                         }
+                        eye.Forget();
                         if (!tried.Grab(eye)) { if (starting) throw new Wrong(""); throw new Wrong("现在抓不到那块画面"); }
                         viewer = now = tried;
                         fresh = seen = true;
@@ -556,14 +557,16 @@ namespace FoxranAssist
     static class Speed
     {
         static int count;
+        /// <summary>从显卡拿到了几次。</summary>
+        public static int Card;
         static double grab, pack, send;
         static long bytes;
         public static void Note(double see, double work, double wait, int size) { count++; grab += see; pack += work; send += wait; bytes += size; }
         public static string Say()
         {
             int n = Math.Max(1, count);
-            string text = count + " 帧，每帧抓屏和比较 " + (grab / n).ToString("0.0") + " ms，缩小和压缩 " + (pack / n).ToString("0.0") + " ms，发送 " + (send / n).ToString("0.0") + " ms，" + bytes / n / 1024 + " KB";
-            count = 0; grab = pack = send = 0; bytes = 0;
+            string text = count + " 帧（问显卡 " + Card + " 次），每帧抓屏和比较 " + (grab / n).ToString("0.0") + " ms，缩小和压缩 " + (pack / n).ToString("0.0") + " ms，发送 " + (send / n).ToString("0.0") + " ms，" + bytes / n / 1024 + " KB";
+            count = Card = 0; grab = pack = send = 0; bytes = 0;
             return text;
         }
     }

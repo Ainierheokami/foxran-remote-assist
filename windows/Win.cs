@@ -55,6 +55,7 @@ namespace FoxranAssist
         [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr to, int x, int y, int w, int h, IntPtr from, int fromX, int fromY, int how);
         [DllImport("gdi32.dll")] public static extern bool GdiFlush();
         [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl)] public static extern unsafe int memcmp(void* a, void* b, UIntPtr size);
+        [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl)] public static extern unsafe IntPtr memcpy(void* to, void* from, UIntPtr size);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int what, out Edges value, int size);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int what, out int value, int size);
         [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(int flags, bool inherit, int access);

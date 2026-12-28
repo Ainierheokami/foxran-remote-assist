@@ -164,12 +164,18 @@ namespace FoxranAssist
     sealed unsafe class Eye : IDisposable
     {
         const uint Unpainted = 0x00FD01FE;
+        readonly Duplicate card;
         Surface now, last, small;
+        Box lastRect;
+        bool still;          // 显卡说没变，这次没有重新抓
         Box part, lastPart;  // 真正要的那块在图里的位置
         public Box Rect;     // 它在桌面上的位置
         public int Wide, High;
         readonly MemoryStream packed = new MemoryStream(400000);
         static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().First(one => one.FormatID == ImageFormat.Jpeg.Guid);
+
+        /// <summary>steady：要一直看着的，先试显卡那种抓法；只抓一两张的不值得开。</summary>
+        public Eye(bool steady = false) { if (steady) card = new Duplicate(); }
 
         void Ready(int w, int h)
         {
@@ -179,28 +185,45 @@ namespace FoxranAssist
             now = new Surface(w, h);
         }
 
-        /// <summary>桌面上的一块，看到什么是什么。抓不到（多半是锁屏）返回 false。</summary>
-        public bool Screen(Box box)
+        /// <summary>桌面上的一块，看到什么是什么。抓不到（多半是锁屏）返回 false。mayRest：没变就不用给像素，Changed 会说没变。</summary>
+        public bool Screen(Box box, bool mayRest = false)
         {
-            Ready(box.W, box.H);
-            IntPtr screen = Win.GetDC(IntPtr.Zero);
-            if (screen == IntPtr.Zero) return false;
-            bool ok;
-            try { ok = Win.BitBlt(now.Dc, 0, 0, box.W, box.H, screen, box.X, box.Y, 0x00CC0020); }
-            finally { Win.ReleaseDC(IntPtr.Zero, screen); }
-            Win.GdiFlush();
-            if (!ok) return false;
+            still = false;
             Box cover = Own.MustPaint;
+            Duplicate.Got got = card == null ? Duplicate.Got.No : card.Next(box);
+#if TESTS
+            if (got != Duplicate.Got.No) Speed.Card++;
+#endif
+            if (got == Duplicate.Got.Same && mayRest && cover.Empty && !lastPart.Empty && lastRect.Same(box))
+            {
+                still = true;
+                Rect = box;
+                return true;
+            }
+            Ready(box.W, box.H);
+            if (got == Duplicate.Got.No || !card.Read(box, now)) { if (!Blit(box)) return false; }
             if (!cover.Empty) now.Fill(cover.Shift(-box.X, -box.Y), 0xFF8A8A8E);
             part = new Box(0, 0, box.W, box.H);
             Rect = box;
             return true;
         }
 
+        bool Blit(Box box)
+        {
+            IntPtr screen = Win.GetDC(IntPtr.Zero);
+            if (screen == IntPtr.Zero) return false;
+            bool ok;
+            try { ok = Win.BitBlt(now.Dc, 0, 0, box.W, box.H, screen, box.X, box.Y, 0x00CC0020); }
+            finally { Win.ReleaseDC(IntPtr.Zero, screen); }
+            Win.GdiFlush();
+            return ok;
+        }
+
         /// <summary>只要那个窗口自己的内容，让系统单独画一份，被挡住也不会带进别的窗口。</summary>
         public bool Window(IntPtr window)
         {
             Win.Edges outer;
+            still = false;
             if (!Win.IsWindow(window)) throw new Wrong("窗口已经关了");
             if (Win.IsIconic(window) || Win.IsHungAppWindow(window) || !Win.GetWindowRect(window, out outer) || outer.Box.Empty) return false;  // 卡住的窗口会把我们也拖住
             Box all = outer.Box, seen = Win.Bounds(window).Cut(all);
@@ -245,6 +268,7 @@ namespace FoxranAssist
         /// <summary>和留下的那张一不一样。</summary>
         public bool Changed()
         {
+            if (still) return false;
             if (last == null || lastPart.W != part.W || lastPart.H != part.H) return true;
             for (int y = 0; y < part.H; y++)
                 if (Win.memcmp(Start(now, part, y), Start(last, lastPart, y), (UIntPtr)(uint)(part.W * 4)) != 0) return true;
@@ -271,6 +295,7 @@ namespace FoxranAssist
             Surface free = last;
             last = now;
             lastPart = part;
+            lastRect = Rect;
             now = free;
         }
 
@@ -321,6 +346,7 @@ namespace FoxranAssist
         {
             foreach (Surface one in new[] { now, last, small }) if (one != null) one.Dispose();
             now = last = small = null;
+            if (card != null) card.Dispose();
         }
     }
 

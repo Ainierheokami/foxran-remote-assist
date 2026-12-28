@@ -241,12 +241,15 @@ namespace FoxranAssist
     /// <summary>真的把状态条开出来照相，再看它是不是真的不进画面。</summary>
     static class IslandShots
     {
+        [DllImport("user32.dll")]
+        static extern bool SystemParametersInfo(int what, int a, IntPtr value, int how);
+
         static int bad;
         static void Check(bool ok, string what) { if (!ok) bad++; Console.WriteLine((ok ? "ok   " : "FAIL ") + what); }
 
-        static BitmapSource Shot(Box where)
+        static BitmapSource Shot(Box where, bool card = false)
         {
-            using (var eye = new Eye())
+            using (var eye = new Eye(card))
             {
                 if (!eye.Screen(where)) throw new Exception("抓不到屏幕");
                 byte[] pixels = eye.Pixels(0);
@@ -288,6 +291,18 @@ namespace FoxranAssist
             Check(!Own.Island.Empty, "状态条在 " + Own.Island);
             Check(Own.MustPaint.Empty, "系统肯把状态条排除在画面外");
             Check(Different(empty, Shot(top)) == 0, "抓到的画面里没有状态条，差 " + Different(empty, Shot(top)) + " 个像素");
+            Speed.Card = 0;
+            BitmapSource direct = Shot(top, true);
+            if (Speed.Card == 0) Console.WriteLine("这台机器从显卡拿不到桌面，用的是 BitBlt");
+            else Check(Different(empty, direct) == 0, "从显卡拿的和 BitBlt 一样，也没有状态条，差 " + Different(empty, direct) + " 个像素");
+            foreach (bool card in new[] { false, true })
+                using (var eye = new Eye(card))
+                {
+                    eye.Screen(screen);
+                    var spent = System.Diagnostics.Stopwatch.StartNew();
+                    for (int i = 0; i < 30; i++) { eye.Screen(screen); Thread.Sleep(5); }
+                    Console.WriteLine((card ? "先试显卡" : "BitBlt") + "：整屏抓一张 " + (spent.Elapsed.TotalMilliseconds / 30 - 5).ToString("0.0") + " ms（画面不动，含睡眠误差）");
+                }
             Box where = Own.Island;
             var middle = new Spot(where.X + where.W / 2, where.Y + where.H / 2);
             Check(Win.WindowFromPoint(middle) == new System.Windows.Interop.WindowInteropHelper(under).Handle, "状态条点得穿");
@@ -320,6 +335,27 @@ namespace FoxranAssist
                 Tests.Save(new TransformedBitmap(shot, new System.Windows.Media.ScaleTransform(2, 2)), Path.Combine(folder, "island-" + look[0] + ".png"));
                 island.Close();
                 Tests.Pump(150);
+            }
+            // 打开系统的动画，看展开是不是慢慢变宽，完了要停在该停的宽度；再关掉，看是不是直接变
+            foreach (bool on in new[] { true, false })
+            {
+                SystemParametersInfo(0x1043, 0, on ? new IntPtr(1) : IntPtr.Zero, 2);
+                Tests.Pump(500);
+                Check(System.Windows.SystemParameters.ClientAreaAnimation == on, on ? "系统动画打开了" : "系统动画关上了");
+                var island = new Island(Make("on", "", "正在找打印机设置", true));
+                island.Show();
+                Tests.Pump(3600);
+                var pill = (System.Windows.FrameworkElement)island.Content;
+                double thin = pill.ActualWidth;
+                island.Live.Why = "button";
+                island.Refresh();
+                var widths = new List<double>();
+                for (int i = 0; i < 12; i++) { Tests.Pump(25); widths.Add(Math.Round(pill.ActualWidth)); }
+                double wide = widths[widths.Count - 1];
+                Check(wide > thin + 50 && (widths[0] < wide - 5) == on, (on ? "平滑展开 " : "关了动画直接展开 ") + thin + " → " + string.Join(" ", widths));
+                island.Leave();
+                Tests.Pump(2300);
+                Check(!island.IsLoaded || !island.IsVisible, "结束后自己收走");
             }
             under.Close();
             Console.WriteLine(bad == 0 ? "OK" : bad + " 项没过");
