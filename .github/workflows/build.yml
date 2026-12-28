@@ -1,0 +1,49 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 编译并测试
+        shell: pwsh
+        run: |
+          mkdir out, shots | Out-Null
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows/build.ps1 -Out out -Tests
+          if ($LASTEXITCODE) { exit 1 }
+          ./out/AssistTests.exe shots shots
+          if ($LASTEXITCODE) { exit 1 }
+          (Get-FileHash out/FoxranAssist.exe).Hash.ToLower() + "  FoxranAssist.exe" | Tee-Object out/FoxranAssist.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FoxranAssist
+          path: |
+            out/FoxranAssist.exe
+            out/FoxranAssist.exe.sha256
+            shots
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FoxranAssist
+          path: files
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd files
+          exe=$(find . -name FoxranAssist.exe) sum=$(find . -name FoxranAssist.exe.sha256)
+          gh release create "$GITHUB_REF_NAME" "$exe" "$sum" --verify-tag --title "$GITHUB_REF_NAME" --notes "SHA256：\`$(cut -d' ' -f1 "$sum")\`"

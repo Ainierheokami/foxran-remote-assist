@@ -1,0 +1,31 @@
+using System;
+using System.Reflection;
+using System.Runtime.Versioning;
+using System.Windows;
+
+[assembly: AssemblyTitle("Foxran 远程协助")]
+[assembly: AssemblyProduct("Foxran 远程协助")]
+[assembly: AssemblyDescription("让别人在你同意后帮你检查电脑")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
+
+namespace FoxranAssist
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main(string[] args)
+        {
+            var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+            app.DispatcherUnhandledException += delegate(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) {
+                MessageBox.Show("程序出错，已经断开：\n" + e.Exception.Message, "Foxran 远程协助");
+                Environment.Exit(1);  // 出了错就停，不带着不明状态继续连着
+            };
+            // 换成管理员身份重新打开时，由自己带上这两样。只省得再输一遍，到同意页就停
+            int at = Array.IndexOf(args, "--server"), code = Array.IndexOf(args, "--code");
+            Uri server = at >= 0 && at + 1 < args.Length ? Session.ParseServer(args[at + 1]) : null;
+            app.Run(new MainWindow(server ?? Session.ServerFromFileName(Assembly.GetExecutingAssembly().Location), server != null && code >= 0 && code + 1 < args.Length ? args[code + 1] : ""));
+        }
+    }
+}
