@@ -1,145 +1,32 @@
-// 开发时用：shots 把每一页画成图片检查样子；loop 连一台测试服务器，自动点同意，真的跑命令、看文件。
-// 不会显示窗口，也不会截真的屏幕。
+// 开发时用。shots：跑小测试，把每一页画成图片；loop：连测试服务器，自动点同意，真的跑命令、看文件。这两样不显示窗口、不截屏、不动键鼠。
+// 要真桌面的在 Stage.cs。
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace FoxranAssist
 {
+    /// <summary>代替界面点头的人：标题里有“拒绝”、文件夹叫 secret 的不同意，别的都同意。</summary>
     class Robot : IConsent
     {
         public readonly List<string> Asked = new List<string>();
-        public Task<bool> Allow(Op op, CancellationToken stop) { lock (Asked) Asked.Add("allow:" + op.Title); return Task.FromResult(!op.Title.Contains("拒绝")); }
-        public Task<bool> AllowFolder(Op op, string folder, CancellationToken stop) { lock (Asked) Asked.Add("folder:" + folder); return Task.FromResult(!folder.EndsWith("secret")); }
-        public Task<byte[]> Screenshot(Op op, CancellationToken stop) { lock (Asked) Asked.Add("shot"); return Task.FromResult(Tests.Demo()); }
-    }
-
-    /// <summary>在一个看不见的桌面上打开真的程序，照客户的样子输码、点按钮。</summary>
-    static class Hidden
-    {
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        struct Startup { public int size; public string a, desktop, title; public int x, y, w, h, cx, cy, fill, flags; public short show, b; public IntPtr c, i, o, e; }
-        [StructLayout(LayoutKind.Sequential)]
-        struct Started { public IntPtr process, thread; public int id, threadId; }
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
-        [DllImport("user32.dll", SetLastError = true)]
-        static extern bool SetThreadDesktop(IntPtr desktop);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern bool CreateProcess(string file, string command, IntPtr a, IntPtr b, bool inherit, int flags, IntPtr environment, string folder, ref Startup startup, out Started started);
-
-        static AutomationElement window;
-
-        static AutomationElement Find(string name, int seconds = 15)
+        void Note(string what) { lock (Asked) Asked.Add(what); }
+        public Task<bool> Allow(Op op, CancellationToken stop) { Note("allow:" + op.Title); return Task.FromResult(!op.Title.Contains("拒绝")); }
+        public Task<bool> AllowFolder(Op op, string folder, CancellationToken stop) { Note("folder:" + folder); return Task.FromResult(!folder.EndsWith("secret")); }
+        public Task<byte[]> Screenshot(Op op, View view, CancellationToken stop) { Note("shot:" + view.Mode); return Task.FromResult(Tests.Demo()); }
+        public Task<bool> AllowList(Op op, CancellationToken stop) { Note("list"); return Task.FromResult(true); }
+        public Task<bool> AllowLive(string title, bool control, CancellationToken stop) { Note("live:" + control); return Task.FromResult(!title.Contains("拒绝")); }
+        public Task<Dictionary<string, string>> Grant(Op op, string[] want, CancellationToken stop)
         {
-            for (DateTime until = DateTime.Now.AddSeconds(seconds); DateTime.Now < until; Thread.Sleep(150))
-            {
-                AutomationElement found = window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, name));
-                if (found != null) { Console.WriteLine("看到 " + name); return found; }
-            }
-            throw new Exception("没看到「" + name + "」");
-        }
-
-        static void Click(string name)
-        {
-            AutomationElement button = Find(name);
-            for (int i = 0; i < 30 && !button.Current.IsEnabled; i++) Thread.Sleep(100);
-            Thread.Sleep(200);
-            ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-            Console.WriteLine("点了 " + name);
-        }
-
-        static void Pick(string name)
-        {
-            ((TogglePattern)Find(name).GetCurrentPattern(TogglePattern.Pattern)).Toggle();
-            Console.WriteLine("勾了一下 " + name);
-        }
-
-        static void Check(string name, bool on)
-        {
-            if ((((TogglePattern)Find(name).GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState == ToggleState.On) != on) throw new Exception("「" + name + "」勾得不对");
-        }
-
-        static void Type(string text) { ((ValuePattern)Find("配对码").GetCurrentPattern(ValuePattern.Pattern)).SetValue(text); }
-
-        public static int Run(string program, string code, string how)
-        {
-            int result = 1;
-            var thread = new Thread(delegate() {
-                System.Diagnostics.Process process = null;
-                try
-                {
-                    IntPtr desktop = CreateDesktop("FoxranAssistTest", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
-                    if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop)) throw new Exception("开不了测试桌面 " + Marshal.GetLastWin32Error());
-                    var startup = new Startup { size = Marshal.SizeOf(typeof(Startup)), desktop = "FoxranAssistTest" };
-                    Started started;
-                    if (!CreateProcess(program, how == "all" ? "x --server http://127.0.0.1:" + Session.ServerFromFileName(program).Port + " --code " + code : null, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref startup, out started)) throw new Exception("打不开程序 " + Marshal.GetLastWin32Error());
-                    process = System.Diagnostics.Process.GetProcessById(started.id);
-                    for (int i = 0; i < 100 && window == null; i++)
-                    {
-                        Thread.Sleep(100);
-                        window = AutomationElement.RootElement.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ProcessIdProperty, started.id));
-                    }
-                    if (how == "all")
-                    {
-                        Find("允许远程协助这台电脑？");  // 带着配对码打开，也要停在这里等人点
-                        Thread.Sleep(1500);
-                        foreach (string name in new[] { "看文件夹", "截取屏幕", "运行命令" }) Check(name, true);  // 协助人先勾好的
-                        Pick("修改文件");
-                        Click("同意并连接");
-                        Find("全部允许，更改");
-                        Find("已自动允许", 25);
-                    }
-                    else
-                    {
-                        Type("AAAA-AAAA");
-                        Click("连接");
-                        Find("配对码不对或已过期，请重新索取");
-                        Type(code.ToLowerInvariant());
-                        Click("连接");
-                        Find("允许远程协助这台电脑？");
-                        Find("127.0.0.1:" + Session.ServerFromFileName(program).Port);
-                        Click("同意并连接");
-                        Find("每次都问我，更改");
-                        Find("要第一件吗？");
-                        Click("查看具体命令");
-                        ((TogglePattern)Find("这次协助里，运行命令都不用再问我").GetCurrentPattern(TogglePattern.Pattern)).Toggle();
-                        Click("同意");
-                        Find("你已同意");
-                        Find("已自动允许");
-                        Find("要第三件吗？");  // 只放开了命令，改文件还要问
-                        Click("拒绝");
-                        Find("你已拒绝");
-                        Click("部分不用问，更改");
-                        Check("看文件夹", false);
-                        Pick("运行命令");
-                        Click("确定");
-                        Find("要第四件吗？", 25);  // 改回来之后又会问
-                        Click("拒绝");
-                    }
-                    Click("断开连接");
-                    Find("协助已结束");
-                    Click("关闭");
-                    if (!process.WaitForExit(8000)) throw new Exception("关了窗口程序没退出");
-                    Console.WriteLine("界面走完了");
-                    result = 0;
-                }
-                catch (Exception error) { Console.WriteLine("FAIL " + error.Message); }
-                finally { if (process != null && !process.HasExited) process.Kill(); }
-            });
-            thread.SetApartmentState(ApartmentState.MTA);
-            thread.Start();
-            thread.Join();
-            return result;
+            Note("grant:" + string.Join("+", want));
+            return Task.FromResult(want.ToDictionary(kind => kind, kind => kind == Permits.Control ? Permits.Never : Permits.Ask));
         }
     }
 
@@ -152,9 +39,17 @@ namespace FoxranAssist
         static int Main(string[] args)
         {
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
-            if (args[0] == "loop") return Loop(args[1], args[2]).Result;
-            if (args[0] == "ui") return Hidden.Run(args[1], args[2], args[3]);
+            switch (args[0])
+            {
+                case "loop": return Loop(args[1], args[2]).Result;
+                case "ui": return Clicker.Run(args[1], args[2], args[3] == "hidden");
+                case "run": Program.Main(args.Skip(1).ToArray()); return 0;
+                case "target": return Target.Run(args[1]);
+                case "poke": return Target.Poke(args.Skip(1).ToArray());
+                case "island": return IslandShots.Run(args[1]);
+            }
             Units();
+            Wire();
             Shots(args[1]);
             Console.WriteLine(bad == 0 ? "OK" : bad + " 项没过");
             return bad;
@@ -179,9 +74,164 @@ namespace FoxranAssist
             Check(Session.Inside(@"C:\a\b", @"C:\A") && !Session.Inside(@"C:\ab", @"C:\a") && !Session.Inside(@"C:\", @"C:\a"), "文件夹包含");
             string one = DeviceId.For(new Uri("https://a.example")), two = DeviceId.For(new Uri("https://b.example"));
             Check(one.Length == 64 && one == DeviceId.For(new Uri("https://A.example/")) && one != two, "电脑编号：同一台服务器不变，不同服务器不一样");
-            BitmapSource real = Screen.Capture();  // 只看抓不抓得到，不保存
-            Check(real.PixelWidth >= SystemParameters.PrimaryScreenWidth && real.PixelHeight > 0, "抓屏");
             Check(Shell.Quote("a\"b\\") == "\"a\\\"b\\\\\"", "引号");
+        }
+
+        static Dictionary<string, object> J(string text) { return Pick.Parse(text.Replace('\'', '"')); }
+
+        static string Fails(Action act) { try { act(); } catch (Wrong wrong) { return wrong.Step + wrong.Message; } return ""; }
+
+        static Act Steps(string steps) { return Act.Parse(J("{'seq':1,'on':1,'steps':[" + steps + "]}")); }
+
+        /// <summary>协议里不碰桌面的部分。</summary>
+        static unsafe void Wire()
+        {
+            // 权限
+            var permits = new Permits();
+            Check(permits[Permits.Folder] == "ask" && permits[Permits.Picture] == "ask" && permits[Permits.Run] == "never" && permits[Permits.Write] == "never" && permits[Permits.Control] == "never", "默认权限");
+            Check(permits["别的"] == "never" && permits.Together(Permits.Picture, Permits.Control) == "never", "没有的权限当不许");
+            permits[Permits.Control] = "always";
+            Check(permits.Together(Permits.Picture, Permits.Control) == "ask", "有一项要问就问");
+            permits[Permits.Picture] = "always";
+            Check(permits.Together(Permits.Picture, Permits.Control) == "always" && permits.Copy()[Permits.Control] == "always", "都直接允许");
+            bool refused = false;
+            try { permits[Permits.Run] = "yes"; } catch (ArgumentException) { refused = true; }
+            Check(refused, "权限只有三种");
+
+            // 画面选择
+            View view = View.Parse(J("{'mode':'screen','screen':'1','fps':99,'max':99999,'quality':1}"));
+            Check(view.Fps == 30 && view.Max == 2560 && view.Quality == 30 && view.Screen == "1", "超出范围的收回来");
+            Check(View.Parse(null).Max == 1280 && View.Parse(null, true).Max == 0 && View.Parse(J("{'max':800}"), true).Max == 800, "单张截图默认不缩小");
+            Check(View.Parse(J("{'mode':'window','window':'0x50a2'}")).Window == 0x50a2, "窗口编号");
+            foreach (string wrong in new[] { "{'mode':'window','window':'50a2'}", "{'mode':'window'}", "{'mode':'region'}", "{'mode':'region','rect':[1,2,3]}", "{'mode':'region','rect':[1,2,0,5]}", "{'mode':'target','rect':['a',2,3,4]}", "{'mode':'x'}", "{'mode':3}", "{'fps':'快'}" })
+                Check(Fails(() => View.Parse(J(wrong))).Length > 0, "画面选择 " + wrong);
+            Check(View.Parse(J("{'mode':'target','rect':[1,2,30,40]}")).Same(View.Parse(J("{'mode':'target','rect':[1,2,30,40],'margin':40}"))) && !View.Parse(J("{'max':640}")).Same(View.Parse(null)), "同一块画面");
+            int wide, high;
+            View.Fit(1920, 1080, 1280, out wide, out high);
+            Check(wide == 1280 && high == 720, "缩小");
+            View.Fit(300, 200, 1280, out wide, out high);
+            Check(wide == 300 && high == 200, "不放大");
+
+            // 帧头和坐标，屏幕在主屏左边时是负数
+            var frame = new Frame { N = 7, At = 1766999999123, W = 1280, H = 720, Rect = new Box(-1920, 0, 1920, 1080), Cursor = new Spot(-1920 + 960, 540) };
+            byte[] head = frame.Head();
+            int length = head[0] << 24 | head[1] << 16 | head[2] << 8 | head[3];
+            Dictionary<string, object> read = Pick.Parse(System.Text.Encoding.UTF8.GetString(head, 4, head.Length - 4));
+            Check(length == head.Length - 4 && Convert.ToInt32(read["n"]) == 7 && Convert.ToInt64(read["at"]) == 1766999999123 && string.Join(",", (object[])read["rect"]) == "-1920,0,1920,1080" && string.Join(",", (object[])read["cursor"]) == "640,360", "帧头");
+            frame.Cursor = new Spot(5, 5);
+            Check(Pick.Parse(System.Text.Encoding.UTF8.GetString(frame.Head(), 4, frame.Head().Length - 4))["cursor"] == null, "鼠标不在图里");
+            Spot left = frame.ToDesktop(0, 0), right = frame.ToDesktop(1279, 719), over = frame.ToDesktop(1280, 720);
+            Check(left.X == -1920 && left.Y == 0 && right.X == -1 && right.Y == 1079 && over.X == -1 && over.Y == 1079, "坐标换算 " + right.X + "," + right.Y);
+            Check(Fails(() => frame.ToDesktop(1281, 0)).Length > 0 && Fails(() => frame.ToDesktop(-1, 0)).Length > 0, "出界");
+            for (int x = 0; x < 1280; x += 37)
+            {
+                Spot at = frame.ToDesktop(x, x / 2);
+                Check(Math.Abs((at.X - frame.Rect.X + 0.5) * 1280 / 1920 - x - 0.5) <= 0.5, "换过去再换回来");
+            }
+
+            // 记住发过的帧：至少 120 帧，并且至少 60 秒
+            var history = new History();
+            for (int i = 1; i <= 2000; i++) history.Add(new Frame { N = i, Tick = i * 33 });
+            Check(history.Find(2000).N == 2000 && history.Find(2000 - 60000 / 33).N > 0 && history.Count < 2000, "60 秒内的都在 " + history.Count);
+            Check(Fails(() => history.Find(1)).Length > 0, "太早的没了");
+            var slow = new History();
+            for (int i = 1; i <= 121; i++) slow.Add(new Frame { N = i, Tick = i * 1000 });
+            Check(slow.Find(2).N == 2, "很慢的时候也留 120 帧");
+
+            // 丢帧：最多 6 帧没确认；等久了只留 2 帧
+            var flow = new Flow();
+            int sent = 0;
+            while (flow.CanSend(sent) && sent < 20) flow.Sent(new Frame { N = ++sent, Tick = sent });
+            Check(sent == 6, "没确认的最多 6 帧");
+            flow.Ack(4);
+            Check(flow.CanSend(10) && !flow.CanSend(2000) && flow.Oldest(2000) == 1995, "确认了就接着发，等久了不攒");
+            flow.Ack(5);
+            Check(flow.CanSend(2000), "只剩一帧还能发");
+
+            // 暂停
+            var pauses = new Pauses();
+            Check(pauses.Why(0) == "", "一开始不停");
+            pauses.User(1000);
+            Check(pauses.Why(1001) == "user" && pauses.Why(3999) == "user" && pauses.Why(4000) == "", "停手 3 秒");
+            pauses.Button = true; pauses.User(5000);
+            Check(pauses.Why(5001) == "button" && pauses.Why(99999) == "button", "点了暂停要自己点继续");
+            pauses.Secure = true;
+            Check(pauses.Why(5001) == "secure", "管理员确认最优先");
+
+            // 动作校验
+            Act act = Steps("{'do':'move','x':1,'y':2},{'do':'click','x':1.5,'y':2,'button':'right','count':2},{'do':'down'},{'do':'up'},{'do':'drag','path':[[1,2],[3,4]]},{'do':'scroll','dy':-3},{'do':'type','text':'a\\r\\n你好'},{'do':'key','keys':['Control','S']},{'do':'wait'},{'do':'until_change','rect':[1,2,3,4]}");
+            Check(act.Steps.Count == 10 && act.Steps[1].Button == "right" && act.Steps[1].X == 1.5 && act.Steps[4].Ms == 500 && act.Steps[6].Text == "a\n你好" && string.Join("+", act.Steps[7].Keys) == "ctrl+s" && act.Steps[9].Ms == 3000, "动作");
+            foreach (string wrong in new[] { "{'do':'fly'}", "{'do':'move'}", "{'do':'click','x':1}", "{'do':'click','button':'side'}", "{'do':'drag','path':[[1,2]]}", "{'do':'drag','path':[[1],[2]]}", "{'do':'scroll'}", "{'do':'type'}", "{'do':'type','text':5}", "{'do':'key','keys':[]}", "{'do':'key','keys':['确定']}", "{'do':'key','keys':['win','l']}", "{'do':'key','keys':['windows','L']}", "{'do':'key','keys':['ctrl','alt','del']}", "{'do':'key','keys':['alt','ctrl','f12']}", "{'do':'until_change'}", "5", "{'do':'move','x':'1','y':2}" })
+                Check(Fails(() => Steps("{'do':'wait','ms':1}," + wrong)).StartsWith("1"), "不对的动作 " + wrong);
+            Check(Fails(() => Steps(string.Join(",", Enumerable.Repeat("{'do':'wait','ms':1}", 201)))).Length > 0, "太多步");
+            Check(Fails(() => Steps(string.Join(",", Enumerable.Repeat("{'do':'wait','ms':5000}", 7)))).StartsWith("6"), "太长");
+            Check(Fails(() => Act.Parse(J("{'seq':1}"))).Length > 0, "没有动作");
+            Check(Act.Named.Length == 22 && Inject.CodesOf(new[] { "ctrl", "s" }).SequenceEqual(new[] { 0x11, 0x53 }) && Inject.CodesOf(new[] { "f12" })[0] == 0x7B && Inject.CodesOf(new[] { "menu" })[0] == 0x5D, "键号");
+
+            // 轨迹：先快后慢，起点终点准，弯得不多
+            Spot from = new Spot(100, 100), to = new Spot(1100, 700);
+            Spot first = Curve.At(from, to, 0, 1), half = Curve.At(from, to, 0.5, 1), last = Curve.At(from, to, 1, 1);
+            Check(first.X == 100 && first.Y == 100 && last.X == 1100 && last.Y == 700, "起点终点");
+            Check(Curve.Far(from, half) > Curve.Far(half, to) * 2, "先快后慢");
+            for (double t = 0.05; t < 1; t += 0.05)
+            {
+                Spot at = Curve.At(from, to, t, 1), before = Curve.At(from, to, t - 0.05, 1);
+                double off = Math.Abs((to.X - from.X) * (double)(at.Y - from.Y) - (to.Y - from.Y) * (double)(at.X - from.X)) / Curve.Far(from, to);
+                Check(off <= 62 && at.X >= before.X && at.Y >= before.Y - 3, "弯得不多，不往回走");
+            }
+            Check(Curve.Time(0) == 0 && Curve.Time(100) < Curve.Time(1000) && Curve.Time(1e6) == 900, "时间按距离");
+            var path = new[] { new Spot(0, 0), new Spot(100, 0), new Spot(100, 100) };
+            Spot corner = Curve.Along(path, 0.5);
+            Check(corner.X == 100 && corner.Y == 0 && Curve.Along(path, 1).Y == 100 && Curve.Along(path, 0).X == 0, "沿路径");
+
+            // 找目标：一张花图，目标挪到别处还能找到；换了样子就找不到
+            var random = new Random(3);
+            Gray area = Noise(random, 500, 400), look = Cut(area, 210, 150, 90, 60);
+            Spot found;
+            var seeker = new Seeker(look);
+            foreach (var guess in new[] { new Spot(210, 150), new Spot(100, 90), new Spot(0, 0), new Spot(410, 340) })
+                Check(seeker.Find(area, guess, out found) && found.X == 210 && found.Y == 150, "找目标 从 " + guess.X + "," + guess.Y);
+            Gray dim = Cut(area, 0, 0, 500, 400);
+            for (int i = 0; i < dim.D.Length; i++) dim.D[i] = (byte)Math.Max(0, Math.Min(255, dim.D[i] + random.Next(-3, 4)));
+            Check(seeker.Find(dim, new Spot(150, 100), out found) && found.X == 210 && found.Y == 150, "有点噪声也找得到");
+            Check(!seeker.Find(Noise(random, 500, 400), new Spot(5, 6), out found) && found.X == 5 && found.Y == 6, "没有就说没有");
+            Gray paper = new Gray(300, 200), words = new Gray(300, 200);
+            for (int i = 0; i < paper.D.Length; i++) paper.D[i] = words.D[i] = 250;
+            for (int y = 80; y < 92; y++) for (int x = 100; x < 160; x += 5) words.D[y * 300 + x] = 20;
+            Gray label = Cut(words, 90, 70, 80, 32);
+            Check(new Seeker(label).Find(words, new Spot(60, 60), out found) && found.X == 90 && found.Y == 70 && !new Seeker(label).Find(paper, new Spot(60, 60), out found), "白底上的几个字，和空白分得开");
+            Check(new Seeker(Cut(paper, 0, 0, 50, 50)).Plain, "空白的不用找");
+
+            // 缩小图：平均亮度不变，纯色还是纯色
+            var big = new uint[640 * 480];
+            var little = new uint[200 * 150];
+            for (int i = 0; i < big.Length; i++) big[i] = (i % 2 == 0) ? 0xFFFFFFu : 0u;
+            fixed (uint* a = big, b = little) Shrink.Do((byte*)a, 640 * 4, 640, 480, (byte*)b, 200 * 4, 200, 150);
+            Check(little.All(one => (one & 255) > 115 && (one & 255) < 140), "细条纹缩小成灰");
+            for (int i = 0; i < big.Length; i++) big[i] = 0x336699;
+            fixed (uint* a = big, b = little) Shrink.Do((byte*)a, 640 * 4, 640, 480, (byte*)b, 200 * 4, 200, 150);
+            Check(little.All(one => one == 0x336699), "纯色不变");
+
+            Check(Live.AddressOf(new Uri("https://help.example.com")).ToString() == "wss://help.example.com/remote-assist/live" && Live.AddressOf(new Uri("http://192.168.1.5:2323")).ToString() == "ws://192.168.1.5:2323/remote-assist/live", "实时地址");
+            Check(Live.Clean(" 正在\n找  设置 ", 40) == "正在 找 设置" && Live.Clean(new string('长', 50), 40).Length == 40, "状态文字");
+        }
+
+        static Gray Noise(Random random, int w, int h)
+        {
+            var made = new Gray(w, h);
+            for (int y = 0; y < h; y += 6) for (int x = 0; x < w; x += 6)
+            {
+                byte one = (byte)random.Next(256);
+                for (int j = y; j < Math.Min(h, y + 6); j++) for (int i = x; i < Math.Min(w, x + 6); i++) made.D[j * w + i] = one;
+            }
+            return made;
+        }
+
+        static Gray Cut(Gray from, int x, int y, int w, int h)
+        {
+            var made = new Gray(w, h);
+            for (int j = 0; j < h; j++) Array.Copy(from.D, (y + j) * from.W + x, made.D, j * w, w);
+            return made;
         }
 
         public static byte[] Demo()
@@ -209,21 +259,18 @@ namespace FoxranAssist
             Snap(new MainWindow(null), folder, "1-code-no-server");
             window.ShowCode("配对码不对或已过期，请重新索取");
             Snap(window, folder, "1-code-error");
-            window.Preview(session, new Offer { Operator = "小林", Minutes = 120, Scope = "edit", Auto = new[] { Session.Folders, Session.Shots } });
+            window.Preview(session, new Offer { Operator = "小林", Minutes = 120 });
             window.ShowOffer("K7M29QXD");
             Snap(window, folder, "2-offer");
-            window.Preview(session, new Offer { Operator = "小林", Minutes = 30, Scope = "view" });
-            window.ShowOffer("K7M29QXD");
-            Snap(window, folder, "2-offer-view");
             var demo = new[] { new[] { "查看系统信息", "完成" }, new[] { "查看打印机和打印任务", "完成" }, new[] { "重启打印服务", "你已同意" }, new[] { "截取屏幕", "你已拒绝" } };
             foreach (var item in demo) session.Ops.Add(new Op { Title = item[0], Status = item[1], Finished = true, Reason = "", Impact = "", Kind = "run", Changed = item[1] == "你已同意" });
             window.ShowWork();
             Snap(window, folder, "3-idle");
-            foreach (string kind in new[] { Session.Commands, Session.Files }) session.StopAsking(kind);
-            Check(session.Auto.Length == 2, "不再问");
+            session.StopAsking(Permits.Folder);
+            session.SetPermits(new Dictionary<string, string> { { Permits.Run, Permits.Ask } });
+            Check(session.Permits[Permits.Folder] == Permits.Always && session.Permits[Permits.Run] == Permits.Ask, "改权限");
             session.Ops.Add(new Op { Title = "查看系统服务", Reason = "", Impact = "", Kind = "query" });
             window.ShowWork();
-            Snap(window, folder, "3-work");
             Snap(window, folder, "3-work");
             window.ChangeRule();
             Snap(window, folder, "3-rule");
@@ -254,6 +301,32 @@ namespace FoxranAssist
                 Pump(300);
                 Check(one.IsCompleted && one.Result == null, "截图结束时不发");
             }
+            foreach (bool control in new[] { true, false })
+                using (var stop = new CancellationTokenSource())
+                {
+                    Task<bool> one = window.AllowLive("帮你把打印机设成默认", control, stop.Token);
+                    Snap(window, folder, control ? "7-live-control" : "7-live-look");
+                    stop.Cancel();
+                    Pump(300);
+                    Check(one.IsCompleted && !one.Result, "实时操控结束时当拒绝");
+                }
+            using (var stop = new CancellationTokenSource())
+            {
+                var want = new Op { Kind = "request", Title = "请你放开几项权限", Reason = "要改打印机设置，得运行命令，还要点几下设置窗口", Impact = "" };
+                Task<Dictionary<string, string>> one = window.Grant(want, new[] { Permits.Run, Permits.Control }, stop.Token);
+                Snap(window, folder, "8-grant");
+                stop.Cancel();
+                Pump(300);
+                Check(one.IsCompleted && one.Result == null && session.Permits[Permits.Control] == Permits.Never, "没点确定，权限不变");
+            }
+            using (var stop = new CancellationTokenSource())
+            {
+                Task<bool> one = window.AllowList(new Op { Reason = "找找打印机设置窗口" }, stop.Token), two = window.AllowLive("第二个", true, stop.Token);
+                Snap(window, folder, "9-windows");
+                stop.Cancel();
+                Pump(300);
+                Check(one.IsCompleted && two.IsCompleted && !two.Result, "两个弹窗排队");
+            }
             BitmapSource shot = BitmapFrame.Create(new MemoryStream(Demo())), covered = Screen.Cover(shot, new List<Rect> { new Rect(400, 200, 50, 50) });
             var pixel = new byte[4];
             covered.CopyPixels(new Int32Rect(420, 220, 1, 1), pixel, 4, 0);
@@ -262,7 +335,7 @@ namespace FoxranAssist
             Snap(window, folder, "6-end");
         }
 
-        static void Pump(int milliseconds)
+        public static void Pump(int milliseconds)
         {
             var frame = new DispatcherFrame();
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
@@ -273,22 +346,31 @@ namespace FoxranAssist
 
         static void Snap(MainWindow window, string folder, string name)
         {
-            var content = (FrameworkElement)window.Content;
             Pump(1100);
-            content.Measure(new Size(420, 640));
-            content.Arrange(new Rect(0, 0, 420, 640));
+            Draw((FrameworkElement)window.Content, window.Background, 420, 700, System.IO.Path.Combine(folder, name + ".png"));
+        }
+
+        public static void Draw(FrameworkElement content, Brush back, int w, int h, string file)
+        {
+            content.Measure(new Size(w, h));
+            content.Arrange(new Rect(0, 0, w, h));
             content.UpdateLayout();
             var visual = new DrawingVisual();
             using (DrawingContext draw = visual.RenderOpen())
             {
-                draw.DrawRectangle(window.Background, null, new Rect(0, 0, 420, 640));
-                draw.DrawRectangle(new VisualBrush(content), null, new Rect(0, 0, 420, 640));
+                draw.DrawRectangle(back, null, new Rect(0, 0, w, h));
+                draw.DrawRectangle(new VisualBrush(content), null, new Rect(0, 0, w, h));
             }
-            var made = new RenderTargetBitmap(630, 960, 144, 144, PixelFormats.Pbgra32);
+            var made = new RenderTargetBitmap(w * 3 / 2, h * 3 / 2, 144, 144, PixelFormats.Pbgra32);
             made.Render(visual);
+            Save(made, file);
+        }
+
+        public static void Save(BitmapSource image, string file)
+        {
             var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(made));
-            using (FileStream file = File.Create(System.IO.Path.Combine(folder, name + ".png"))) encoder.Save(file);
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using (FileStream to = File.Create(file)) encoder.Save(to);
         }
 
         static async Task<int> Loop(string server, string code)
@@ -298,8 +380,10 @@ namespace FoxranAssist
             var ended = new TaskCompletionSource<string>();
             session.Ended += reason => ended.TrySetResult(reason);
             Offer offer = await session.Look(code);
-            Console.WriteLine("offer " + offer.Operator + " " + offer.Scope + " " + offer.Minutes);
-            await session.Join(code, offer.Scope);
+            Console.WriteLine("offer " + offer.Operator + " " + offer.Minutes);
+            // 环境变量里写着这次的权限，比如 run=ask,write_file=always
+            foreach (string item in (Environment.GetEnvironmentVariable("PERMITS") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)) session.Permits[item.Split('=')[0]] = item.Split('=')[1];
+            await session.Join(code);
             if (await Task.WhenAny(ended.Task, Task.Delay(80000)) != ended.Task) await session.Leave("测试超时");
             Console.WriteLine("ended " + await ended.Task);
             foreach (string item in robot.Asked) Console.WriteLine("asked " + item);

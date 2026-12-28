@@ -35,17 +35,18 @@ namespace FoxranAssist
         Offer offer;
         Uri server;
         TextBlock left, status, doing;
-        Button rule;
         Ellipse dot;
         UIElement spinner;
         StackPanel log;
+        Island island;
         bool closing;
+        readonly SemaphoreSlim asking = new SemaphoreSlim(1, 1);  // 弹窗一次只放一个，后来的排队
 
         public MainWindow(Uri server, string code = "")
         {
             this.server = server;
             Title = "Foxran 远程协助";
-            Width = 420; Height = 640;
+            Width = 420; Height = Math.Min(700, SystemParameters.WorkArea.Height);
             WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanMinimize; WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Paper; Foreground = Ink;
             FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI"); FontSize = 14;
@@ -79,13 +80,13 @@ namespace FoxranAssist
             return brush;
         }
 
-        static BitmapSource Picture(string name)
+        public static BitmapSource Picture(string name)
         {
             using (Stream stream = typeof(MainWindow).Assembly.GetManifestResourceStream(name))
                 return BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
         }
 
-        static TextBlock Say(string text, double size = 14, Brush color = null, bool bold = false, double top = 0)
+        public static TextBlock Say(string text, double size = 14, Brush color = null, bool bold = false, double top = 0)
         {
             return new TextBlock { Text = text, FontSize = size, Foreground = color ?? Ink, FontWeight = bold ? FontWeights.Bold : FontWeights.Normal, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) };
         }
@@ -114,7 +115,7 @@ namespace FoxranAssist
             return new Border { Background = Brushes.White, BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(padding), Child = inside };
         }
 
-        static Shape Mark(string data, Brush color, double size, double thick = 1.6)
+        public static Shape Mark(string data, Brush color, double size, double thick = 1.6)
         {
             return new System.Windows.Shapes.Path { Data = Geometry.Parse(data), Stroke = color, StrokeThickness = thick, Width = size, Height = size, Stretch = Stretch.Uniform, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, VerticalAlignment = VerticalAlignment.Center };
         }
@@ -301,7 +302,7 @@ namespace FoxranAssist
             string time = offer.Minutes % 60 == 0 ? offer.Minutes / 60 + " 小时" : offer.Minutes + " 分钟";
             foreach (var item in new[] { new[] { "协助人", offer.Operator }, new[] { "服务器", session.Server.Authority }, new[] { "最长时间", time } })
             {
-                var row = new DockPanel { Height = 42 };
+                var row = new DockPanel { Height = 36 };
                 TextBlock name = Say(item[0], 14, Gray), value = Say(item[1], 14, null, true);
                 name.VerticalAlignment = value.VerticalAlignment = VerticalAlignment.Center;
                 value.HorizontalAlignment = HorizontalAlignment.Right;
@@ -314,13 +315,13 @@ namespace FoxranAssist
             }
             Border card = Card(table, 14);
             card.Padding = new Thickness(14, 0, 14, 0);
-            card.Margin = new Thickness(0, 12, 0, 16);
+            card.Margin = new Thickness(0, 12, 0, 14);
             stack.Children.Add(card);
-            string[] chosen = offer.Auto;
-            stack.Children.Add(Say("勾上的直接允许，没勾的每次先问你", 14, null, true));
-            stack.Children.Add(Choices(offer.Scope, chosen, picked => chosen = picked));
+            Dictionary<string, string> chosen = session.Permits.All();
+            stack.Children.Add(Say("对方能做什么，由你来定", 14, null, true));
+            stack.Children.Add(Choices(Permits.Kinds, chosen));
             stack.Children.Add(AdminRow(code));
-            string note = "对方还能查系统信息和日志。由 AI 助手协助操作，操作记录在对方服务器上留 30 天" + (session.Server.Scheme == "http" ? "。这个地址没有加密，只在自己的局域网里用" : "");
+            string note = "随时能改。对方还能查系统信息和日志；由 AI 助手协助操作，记录在对方服务器上留 30 天" + (session.Server.Scheme == "http" ? "。这个地址没有加密，只在自己的局域网里用" : "");
             stack.Children.Add(Say(note, 12, Gray, false, 12));
 
             Button yes = null;
@@ -330,47 +331,53 @@ namespace FoxranAssist
                 string problem = "";
                 session.Changed += delegate { Dispatcher.BeginInvoke(new Action(Refresh)); };
                 session.Ended += delegate(string reason) { Dispatcher.BeginInvoke(new Action(delegate { ShowEnd(reason); })); };
-                session.Auto = chosen;
-                try { await session.Join(code, offer.Scope); }
+                session.LiveStarted += delegate(Live live) { Dispatcher.BeginInvoke(new Action(delegate { Follow(live); })); };
+                session.Permits.Take(chosen);
+                try { await session.Join(code); }
                 catch (ServerSaid said) { problem = said.Message; }
                 catch (HttpRequestException) { problem = "连不上服务器，再试一次"; }
                 catch (OperationCanceledException) { problem = "服务器很久没有回应，再试一次"; }
                 if (problem.Length > 0) { session = null; ShowCode(problem); }
                 else ShowWork();
             });
-            Show(stack, Pair(Push("不同意", "Light", delegate { session = null; ShowCode(""); }), yes));
+            Show(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 12), Focusable = false }, Pair(Push("不同意", "Light", delegate { session = null; ShowCode(""); }), yes));
         }
 
-        /// <summary>哪些不用再问。协助人可以先建议勾哪几项，最后由客户看着点同意。</summary>
-        UIElement Choices(string scope, string[] now, Action<string[]> pick)
+        static readonly Dictionary<string, string[]> Words = new Dictionary<string, string[]> {
+            { Permits.Folder, new[] { "看文件", "文件夹和文件内容" } }, { Permits.Picture, new[] { "看屏幕", "截图和实时画面" } }, { Permits.Run, new[] { "运行命令", "会改动电脑" } },
+            { Permits.Write, new[] { "修改文件", "会改动电脑" } }, { Permits.Control, new[] { "键盘鼠标", "替你点击和打字" } }
+        };
+        static readonly string[][] Answers = { new[] { Permits.Ask, "每次问我" }, new[] { Permits.Always, "直接允许" }, new[] { Permits.Never, "不允许" } };
+
+        /// <summary>逐项选：每次问我、直接允许、不允许。选了就写进 chosen，由调用的地方决定什么时候生效。</summary>
+        UIElement Choices(string[] kinds, Dictionary<string, string> chosen)
         {
-            var rows = new List<string[]> {
-                new[] { Session.Folders, "看文件夹", "能读你电脑里的任何文件" },
-                new[] { Session.Shots, "截取屏幕", "直接发送，不先给你看" }
-            };
-            if (scope == "edit")
-            {
-                rows.Add(new[] { Session.Commands, "运行命令", "会改动电脑，只给信得过的人" });
-                rows.Add(new[] { Session.Files, "修改文件", "会改动电脑，只给信得过的人" });
-            }
             var all = new StackPanel();
-            var boxes = new List<CheckBox>();
-            foreach (string[] row in rows)
+            foreach (string each in kinds)
             {
-                var words = new TextBlock { FontSize = 14, Margin = new Thickness(6, -2, 0, 0) };
-                words.Inlines.Add(new Bold(new Run(row[1])));
-                words.Inlines.Add(new Run("   " + row[2]) { FontSize = 12, Foreground = row[0] == Session.Commands || row[0] == Session.Files ? Amber : Gray });
-                var box = new CheckBox { Content = words, Tag = row[0], IsChecked = now.Contains(row[0]), Cursor = Cursors.Hand, Padding = new Thickness(4, 0, 0, 0), Margin = new Thickness(0, 9, 0, 9) };
-                AutomationProperties.SetName(box, row[1]);
-                boxes.Add(box);
-                all.Children.Add(box);
-                RoutedEventHandler changed = delegate { pick(boxes.Where(one => one.IsChecked == true).Select(one => (string)one.Tag).ToArray()); };
-                box.Checked += changed;
-                box.Unchecked += changed;
+                string kind = each;
+                bool risky = kind != Permits.Folder && kind != Permits.Picture;
+                var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                names.Children.Add(Say(Words[kind][0], 14, null, true));
+                names.Children.Add(Say(Words[kind][1], 12, risky ? Amber : Gray, false, 1));
+                var bar = new StackPanel { Orientation = Orientation.Horizontal };
+                foreach (string[] answer in Answers)
+                {
+                    string value = answer[0];
+                    var one = new RadioButton { Style = (Style)Resources["Pick"], Content = answer[1], IsChecked = chosen[kind] == value };
+                    AutomationProperties.SetName(one, Words[kind][0] + "：" + answer[1]);
+                    one.Checked += delegate { chosen[kind] = value; };
+                    bar.Children.Add(one);
+                }
+                var box = new Border { Background = Of("#F0F0F1"), CornerRadius = new CornerRadius(8), Padding = new Thickness(2), Child = bar, VerticalAlignment = VerticalAlignment.Center };
+                DockPanel.SetDock(box, Dock.Right);
+                var row = new DockPanel { Height = 50 };
+                row.Children.Add(box);
+                row.Children.Add(names);
+                all.Children.Add(new Border { BorderBrush = Line, BorderThickness = new Thickness(0, all.Children.Count == 0 ? 0 : 1, 0, 0), Child = row });
             }
-            pick(boxes.Where(one => one.IsChecked == true).Select(one => (string)one.Tag).ToArray());  // 只留这次权限里有的
             Border card = Card(all, 12);
-            card.Padding = new Thickness(12, 4, 12, 4);
+            card.Padding = new Thickness(12, 0, 10, 0);
             card.Margin = new Thickness(0, 8, 0, 6);
             return card;
         }
@@ -381,14 +388,13 @@ namespace FoxranAssist
             var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
             TextBlock said = Say(already ? "正以管理员身份运行，能修改系统设置" : "要重启服务、改系统设置，需要管理员身份", 12, already ? Green : Gray);
             said.VerticalAlignment = VerticalAlignment.Center;
-            if (!already && offer.Scope == "edit")
+            if (!already)
             {
                 Button up = Push("用管理员身份重新打开", "Small", delegate { said.Text = Elevate(code); });
                 up.Margin = new Thickness(10, 0, 0, 0);
                 DockPanel.SetDock(up, Dock.Right);
                 row.Children.Add(up);
             }
-            else if (!already) said.Text = "这次只能查看，不会改动你的电脑";
             row.Children.Add(said);
             return row;
         }
@@ -438,7 +444,7 @@ namespace FoxranAssist
             body.Children.Add(card);
 
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-            rule = Push("", "Link", ChangeRule);
+            Button rule = Push("更改权限", "Link", ChangeRule);
             DockPanel.SetDock(rule, Dock.Right);
             head.Children.Add(rule);
             head.Children.Add(Say("操作记录", 16, null, true));
@@ -462,8 +468,6 @@ namespace FoxranAssist
             status.Text = session.Online ? "已连接" : "网络断了，正在重连";
             status.Foreground = dot.Fill = color;
             Tick();
-            string[] auto = session.Auto;
-            rule.Content = (auto.Length == 0 ? "每次都问我" : auto.Length == (session.Scope == "edit" ? 4 : 2) ? "全部允许" : "部分不用问") + "，更改";
             Op[] ops;
             lock (session.Ops) ops = session.Ops.ToArray();
             Op current = ops.LastOrDefault(op => !op.Finished);
@@ -512,11 +516,12 @@ namespace FoxranAssist
         public void ChangeRule()
         {
             if (cover.Visibility == Visibility.Visible) return;
-            string[] chosen = session.Auto;
+            Dictionary<string, string> chosen = session.Permits.All();
             var stack = new StackPanel();
-            stack.Children.Add(Say("哪些不用再问你？", 18, null, true));
-            stack.Children.Add(Choices(session.Scope, chosen, picked => chosen = picked));
-            Button done = Push("确定", "Dark", delegate { session.Auto = chosen; Uncover(); });
+            stack.Children.Add(Say("对方能做什么？", 18, null, true));
+            stack.Children.Add(Say("点确定后马上生效", 13, Gray, false, 6));
+            stack.Children.Add(Choices(Permits.Kinds, chosen));
+            Button done = Push("确定", "Dark", delegate { session.SetPermits(chosen); Uncover(); });
             done.Margin = new Thickness(0, 10, 0, 0);
             stack.Children.Add(done);
             Cover(stack);
@@ -555,12 +560,15 @@ namespace FoxranAssist
             if (session != null) await session.Leave(reason);
         }
 
+        /// <summary>程序出错时用：不等服务器回话，立刻停。</summary>
+        public void StopNow() { Session now = session; if (now != null) System.Threading.Tasks.Task.Run(() => now.Leave("对方的程序出错了")).Wait(1500); }
+
         // ---- 弹窗 ----
 
         void Cover(UIElement inside)
         {
             Border box = Card(inside, 20);
-            box.Margin = new Thickness(24, 14, 24, 14);
+            box.Margin = new Thickness(18, 14, 18, 14);
             box.VerticalAlignment = VerticalAlignment.Center;
             cover.Children.Clear();
             cover.Children.Add(box);
@@ -574,7 +582,21 @@ namespace FoxranAssist
         }
 
         /// <summary>放一个弹窗等客户选；到时间没选、协助结束了都当不同意。</summary>
-        async Task<bool> Ask(Action<Panel> fill, string no, string yes, int seconds, CancellationToken stop, string kind, string more)
+        async Task<bool> Ask(Action<Panel> fill, string no, string yes, int seconds, CancellationToken stop, string[] kinds = null, string more = "")
+        {
+            try { await asking.WaitAsync(stop); }
+            catch (OperationCanceledException) { return false; }
+            bool small = WindowState == WindowState.Minimized;
+            if (island != null) island.Asking = true;
+            try { return await AskNow(fill, no, yes, seconds, stop, kinds, more); }
+            finally
+            {
+                asking.Release();
+                if (island != null) { island.Asking = false; if (small && IsVisible) WindowState = WindowState.Minimized; }  // 别挡着正在操作的地方
+            }
+        }
+
+        async Task<bool> AskNow(Action<Panel> fill, string no, string yes, int seconds, CancellationToken stop, string[] kinds, string more)
         {
             var answer = new TaskCompletionSource<bool>();
             var stack = new StackPanel();
@@ -582,7 +604,7 @@ namespace FoxranAssist
             Button agree = Push(yes, "Dark", delegate { answer.TrySetResult(true); }), refuse = Push(no, "Light", delegate { answer.TrySetResult(false); });
             var always = new CheckBox { Content = Say(more, 13), Margin = new Thickness(0, 14, 0, 0), Cursor = Cursors.Hand };
             AutomationProperties.SetName(always, more);
-            stack.Children.Add(always);
+            if (kinds != null) stack.Children.Add(always);
             Grid buttons = Pair(refuse, agree);
             buttons.Margin = new Thickness(0, 14, 0, 14);
             stack.Children.Add(buttons);
@@ -605,7 +627,7 @@ namespace FoxranAssist
                 Task first = await Task.WhenAny(answer.Task, Task.Delay(seconds * 1000));
                 bool agreed = first == answer.Task && answer.Task.Result && !stop.IsCancellationRequested;
                 Uncover();
-                if (agreed && always.IsChecked == true) session.StopAsking(kind);
+                if (agreed && kinds != null && always.IsChecked == true) session.StopAsking(kinds);
                 return agreed;
             }
         }
@@ -623,7 +645,7 @@ namespace FoxranAssist
 
         public Task<bool> Allow(Op op, CancellationToken stop)
         {
-            return OnScreen(() => Ask(delegate(Panel stack) { FillAsk(stack, "要" + op.Title + "吗？", op.Reason, op.Impact, op.Kind == "run" ? "查看具体命令" : "查看要写的内容", op.Detail); }, "拒绝", "同意", AskSeconds, stop, op.Kind, op.Kind == "run" ? "这次协助里，运行命令都不用再问我" : "这次协助里，改文件都不用再问我"));
+            return OnScreen(() => Ask(delegate(Panel stack) { FillAsk(stack, "要" + op.Title + "吗？", op.Reason, op.Impact, op.Kind == "run" ? "查看具体命令" : "查看要写的内容", op.Detail); }, "拒绝", "同意", AskSeconds, stop, new[] { op.Kind }, op.Kind == "run" ? "这次协助里，运行命令都不用再问我" : "这次协助里，改文件都不用再问我"));
         }
 
         public Task<bool> AllowFolder(Op op, string folder, CancellationToken stop)
@@ -631,7 +653,57 @@ namespace FoxranAssist
             return OnScreen(() => Ask(delegate(Panel stack) {
                 FillAsk(stack, "允许查看这个文件夹吗？", op.Reason, "对方能看里面的所有文件，直到这次协助结束。不能改动", "", "");
                 stack.Children.Add(Code(folder, 80));
-            }, "拒绝", "允许查看", AskSeconds, stop, Session.Folders, "这次协助里，所有文件夹都可以看"));
+            }, "拒绝", "允许查看", AskSeconds, stop, new[] { Permits.Folder }, "这次协助里，所有文件夹都可以看"));
+        }
+
+        public Task<bool> AllowList(Op op, CancellationToken stop)
+        {
+            return OnScreen(() => Ask(delegate(Panel stack) { FillAsk(stack, "让对方看看你开着哪些窗口吗？", op.Reason, "对方会看到每个窗口的标题，看不到里面的内容", "", ""); }, "拒绝", "同意", AskSeconds, stop, new[] { Permits.Picture }, "这次协助里，看屏幕都不用再问我"));
+        }
+
+        public Task<bool> AllowLive(string title, bool control, CancellationToken stop)
+        {
+            return OnScreen(() => Ask(delegate(Panel stack) {
+                FillAsk(stack, control ? "让对方操作你的电脑吗？" : "让对方实时看你的屏幕吗？", title, control ? "对方能看到你的屏幕，还能用你的鼠标和键盘" : "对方能一直看到你的屏幕，不能操作", "", "");
+                stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者点屏幕上方的「停止」，马上结束。先关掉有私人内容的窗口", 13, Of("#3F3F46"), false, 12));
+            }, "拒绝", "同意", AskSeconds, stop, control ? new[] { Permits.Picture, Permits.Control } : new[] { Permits.Picture }, control ? "这次协助里，看屏幕和操作都不用再问我" : "这次协助里，看屏幕都不用再问我"));
+        }
+
+        public Task<Dictionary<string, string>> Grant(Op op, string[] want, CancellationToken stop)
+        {
+            return OnScreen(async delegate {
+                Dictionary<string, string> chosen = session.Permits.All();
+                foreach (string kind in want) if (chosen[kind] == Permits.Never) chosen[kind] = Permits.Ask;  // 先停在最稳妥的放开方式上，点「确定」才算
+                bool agreed = await Ask(delegate(Panel stack) {
+                    FillAsk(stack, "对方想请你放开几项权限", op.Reason, op.Impact, "", "");
+                    var rows = (FrameworkElement)Choices(want, chosen);
+                    rows.Margin = new Thickness(0, 14, 0, 0);
+                    stack.Children.Add(rows);
+                }, "都不给", "确定", AskSeconds, stop);
+                return agreed ? want.ToDictionary(kind => kind, kind => chosen[kind]) : null;
+            });
+        }
+
+        /// <summary>开始实时操控：上面出现状态条，这个窗口收到任务栏去，不挡着。</summary>
+        void Follow(Live live)
+        {
+            Action look = delegate {
+                if (live.State == "over")
+                {
+                    if (island == null || island.Live != live) return;
+                    island.Leave();
+                    island = null;
+                    if (IsVisible && WindowState == WindowState.Minimized) Win.ShowWindow(new WindowInteropHelper(this).Handle, 4);  // 露出来，但不抢对方正在用的窗口
+                }
+                else if (live.State == "on" && island == null)
+                {
+                    island = new Island(live);
+                    island.Show();
+                    WindowState = WindowState.Minimized;
+                }
+            };
+            live.Changed += delegate { Dispatcher.BeginInvoke(look); };
+            look();
         }
 
         void FillAsk(Panel stack, string title, string reason, string impact, string more, string detail)
@@ -665,13 +737,13 @@ namespace FoxranAssist
 
         // ---- 5 截图 ----
 
-        public Task<byte[]> Screenshot(Op op, CancellationToken stop)
+        public Task<byte[]> Screenshot(Op op, View view, CancellationToken stop)
         {
             return OnScreen(async delegate {
                 double before = Opacity;
                 Opacity = 0;  // 自己不入镜
                 BitmapSource shot;
-                try { await Task.Delay(250); shot = Screen.Capture(); }
+                try { await Task.Delay(250); shot = Screen.Capture(view); }
                 finally { Opacity = before; }
                 return op.Auto ? Screen.Encode(shot) : await AskPicture(op, shot, stop);
             });
@@ -700,7 +772,7 @@ namespace FoxranAssist
                 hide.HorizontalAlignment = HorizontalAlignment.Left;
                 hide.Margin = new Thickness(0, 10, 0, 0);
                 stack.Children.Add(hide);
-            }, "不发送", "发送", PictureSeconds, stop, Session.Shots, "这次协助里，以后截屏直接发送");
+            }, "不发送", "发送", PictureSeconds, stop, new[] { Permits.Picture }, "这次协助里，看屏幕都不用再问我");
             if (editor != null) { editor.Close(); }  // 涂到一半的也算数
             return agreed ? Screen.Encode(final) : null;
         }
@@ -813,29 +885,17 @@ namespace FoxranAssist
     {
         const int MaxImage = 5500000;
 
-        public static BitmapSource Capture()
+        /// <summary>按要求抓一张。画面选择和实时操控是同一套。</summary>
+        public static BitmapSource Capture(View view)
         {
-            System.Drawing.Rectangle all = System.Windows.Forms.SystemInformation.VirtualScreen;
-            using (var bitmap = new System.Drawing.Bitmap(all.Width, all.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
-            using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
-            using (var memory = new MemoryStream())
+            using (var eye = new Eye())
             {
-                graphics.CopyFromScreen(all.Location, System.Drawing.Point.Empty, all.Size);
-                bitmap.Save(memory, System.Drawing.Imaging.ImageFormat.Bmp);
-                memory.Position = 0;
-                BitmapSource shot = BitmapFrame.Create(memory, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-                return At96(shot);
+                if (!new Viewer(view, 0).Grab(eye)) throw new InvalidOperationException("现在抓不到那块画面，窗口可能收在任务栏里，或者锁了屏");
+                byte[] pixels = eye.Pixels(view.Max);
+                BitmapSource shot = BitmapSource.Create(eye.Wide, eye.High, 96, 96, PixelFormats.Bgr32, null, pixels, eye.Wide * 4);
+                shot.Freeze();
+                return shot;
             }
-        }
-
-        static BitmapSource At96(BitmapSource shot)
-        {
-            int stride = shot.PixelWidth * 4;
-            var pixels = new byte[stride * shot.PixelHeight];
-            new FormatConvertedBitmap(shot, PixelFormats.Bgr32, null, 0).CopyPixels(pixels, stride, 0);
-            BitmapSource plain = BitmapSource.Create(shot.PixelWidth, shot.PixelHeight, 96, 96, PixelFormats.Bgr32, null, pixels, stride);
-            plain.Freeze();
-            return plain;
         }
 
         /// <summary>把盖住的地方直接画进像素里，发出去的图里没有原来的内容。</summary>

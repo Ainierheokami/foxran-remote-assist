@@ -1,0 +1,560 @@
+// 一场实时操控：连 WebSocket、发画面、收动作，对方一动就停。约定在 docs/protocol.md 第二节。
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace FoxranAssist
+{
+    /// <summary>正在看的那块画面，窗口挪了、目标动了都跟着。</summary>
+    sealed class Viewer
+    {
+        public readonly View Spec;
+        public readonly int Serial;
+        public readonly IntPtr Window;
+        readonly object gate = new object();
+        Seeker seeker;
+        Box target, anchorAt;
+        IntPtr anchor;  // 目标在哪个窗口里，窗口挪了先跟着挪再细找
+        bool lost;
+
+        public Viewer(View spec, int serial)
+        {
+            Spec = spec;
+            Serial = serial;
+            if (spec.Mode == "window") Window = Desktop.WindowOf(spec);
+            else target = Desktop.Where(spec);
+        }
+
+        public Box Target { get { lock (gate) return target; } }
+        public bool Lost { get { lock (gate) return lost; } set { lock (gate) lost = value; } }
+
+        public bool Grab(Eye eye)
+        {
+            if (Window != IntPtr.Zero)
+            {
+                bool ok = false;
+                try { ok = eye.Window(Window); }
+                finally { Lost = !ok; }
+                return ok;
+            }
+            return Spec.Mode == "target" ? Follow(eye) : eye.Screen(Desktop.Where(Spec));
+        }
+
+        bool Follow(Eye eye)
+        {
+            Box where = Target, whole = Desktop.Whole();
+            if (seeker == null)
+            {
+                if (!eye.Screen(where)) return false;
+                seeker = new Seeker(eye.Look());
+                anchor = Win.GetAncestor(Win.WindowFromPoint(new Spot(where.X + where.W / 2, where.Y + where.H / 2)), 2);
+                anchorAt = Win.Bounds(anchor);
+            }
+            else if (Win.IsWindow(anchor) && !Win.IsIconic(anchor))
+            {
+                Box now = Win.Bounds(anchor);
+                where = where.Shift(now.X - anchorAt.X, now.Y - anchorAt.Y);
+                anchorAt = now;
+            }
+            int reach = Math.Max(Lost ? 320 : 160, Spec.Margin);
+            Box area = where.Grow(reach).Cut(whole);
+            if (area.Empty || !eye.Screen(area)) return false;
+            bool found = true;
+            if (!seeker.Plain)
+            {
+                Spot at;
+                found = seeker.Find(eye.Look(), new Spot(where.X - area.X, where.Y - area.Y), out at);
+                if (found) where = new Box(area.X + at.X, area.Y + at.Y, where.W, where.H);
+            }
+            Box show = where.Grow(Spec.Margin).Cut(area);
+            if (show.Empty) return false;
+            lock (gate) { target = where; lost = !found; }
+            eye.Narrow(show);
+            return true;
+        }
+    }
+
+    public class Live
+    {
+        const int Retries = 3, DeadMs = 15000;
+
+        readonly Uri address;
+        readonly string token;
+        readonly Permits permits;
+        readonly Func<string, bool, CancellationToken, Task<bool>> agree;
+        readonly CancellationTokenSource stop = new CancellationTokenSource();
+        readonly ManualResetEvent stopped = new ManualResetEvent(false);
+        readonly AutoResetEvent acked = new AutoResetEvent(false);
+        readonly ConcurrentQueue<View> wanted = new ConcurrentQueue<View>();
+        readonly History history = new History();
+        readonly Flow flow = new Flow();
+        readonly Pauses pauses = new Pauses();
+        readonly object sending = new object();
+        static readonly Stopwatch clock = Stopwatch.StartNew();
+
+        Task tail = Task.FromResult(true);  // 发送一个接一个，这是最后一个
+        volatile ClientWebSocket socket;
+        volatile Viewer viewer;
+        Hands hands;
+        Guard guard;
+        int over, frames, views;
+        bool agreed, agreedControl;
+
+        public readonly string Id;
+        /// <summary>界面上要显示的。State：connecting、asking、on、offline、over。Why：对方在用、点了暂停、系统在问。</summary>
+        public volatile string Title = "", Status = "", State = "connecting", Why = "", Ending = "";
+        public volatile bool Control;
+        public bool Began { get { return agreed; } }
+        public event Action Changed = delegate { };
+        /// <summary>状态条挡住了要点的地方。</summary>
+        public Action<Spot> Dodge = delegate { };
+        public bool TheirMouse { get { Guard now = guard; return now == null || now.TheirMouse; } }
+
+        public Live(Uri server, string token, string id, Permits permits, Func<string, bool, CancellationToken, Task<bool>> agree)
+        {
+            address = AddressOf(server);
+            this.token = token;
+            this.permits = permits;
+            this.agree = agree;
+            Id = id;
+        }
+
+        /// <summary>和普通接口同一台服务器：https 对应 wss，局域网的 http 对应 ws。</summary>
+        public static Uri AddressOf(Uri server)
+        {
+            return new Uri((server.Scheme == "https" ? "wss://" : "ws://") + server.Authority + "/remote-assist/live");
+        }
+
+        static long Now { get { return clock.ElapsedMilliseconds; } }
+        static long UnixNow { get { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; } }
+
+        void Show(string state) { State = state; Changed(); }
+
+        // ---- 连接 ----
+
+        public async Task Run()
+        {
+            for (int tries = 0; over == 0; )
+            {
+                try { await Once().ConfigureAwait(false); }
+                catch (Exception) { }  // 连不上、断了、超时都一样：再连，连不上就算了
+                socket = null;
+                if (hands != null) hands.Cancel("连接断了");  // 断开那一刻就松开所有按键
+                if (over != 0) break;
+                if (tries++ >= Retries) { End("连接断了，实时操作停了", false); break; }
+                Show("offline");
+                try { await Task.Delay(tries * 1000, stop.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+            }
+            stopped.Set();
+            if (guard != null) guard.Dispose();
+            if (hands != null) hands.Dispose();
+        }
+
+        async Task Once()
+        {
+            using (var ws = new ClientWebSocket())
+            {
+                ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
+                ws.Options.SetBuffer(16384, 65536);
+                using (var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token))
+                {
+                    limit.CancelAfter(12000);
+                    await ws.ConnectAsync(address, limit.Token).ConfigureAwait(false);
+                }
+                flow.Clear();
+                socket = ws;
+                Say(new Dictionary<string, object> { { "t", "hello" }, { "token", token }, { "id", Id } });
+                var part = new ArraySegment<byte>(new byte[16384]);
+                using (var whole = new MemoryStream())
+                    while (over == 0)
+                    {
+                        WebSocketReceiveResult got = await ws.ReceiveAsync(part, stop.Token).ConfigureAwait(false);
+                        if (got.MessageType == WebSocketMessageType.Close)
+                        {
+                            if (ws.CloseStatus == WebSocketCloseStatus.PolicyViolation) End("服务器没有接受这次连接", false);
+                            return;
+                        }
+                        whole.Write(part.Array, 0, got.Count);
+                        if (whole.Length > 2000000) throw new InvalidOperationException("太长");
+                        if (!got.EndOfMessage) continue;
+                        if (got.MessageType == WebSocketMessageType.Text) Take(ws, Pick.Parse(Encoding.UTF8.GetString(whole.GetBuffer(), 0, (int)whole.Length)));
+                        whole.SetLength(0);
+                    }
+            }
+        }
+
+        Task Queue(ClientWebSocket ws, byte[] data, int length, WebSocketMessageType kind)
+        {
+            lock (sending)
+                return tail = tail.ContinueWith(before => {
+                    return ws.State == WebSocketState.Open ? ws.SendAsync(new ArraySegment<byte>(data, 0, length), kind, true, stop.Token) : Task.FromResult(true);
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+        }
+
+        Task Say(Dictionary<string, object> data)
+        {
+            ClientWebSocket ws = socket;
+            if (ws == null) return Task.FromResult(true);
+            byte[] text = Encoding.UTF8.GetBytes(Pick.Write(data));
+            return Queue(ws, text, text.Length, WebSocketMessageType.Text);
+        }
+
+        Task Say(string what, string key = null, object value = null)
+        {
+            var data = new Dictionary<string, object> { { "t", what } };
+            if (key != null) data[key] = value;
+            return Say(data);
+        }
+
+        /// <summary>对方停的：先松手，再告诉服务器。</summary>
+        public void Stop(string reason) { End(reason, true); }
+
+        void End(string reason, bool tell)
+        {
+            if (Interlocked.Exchange(ref over, 1) != 0) return;
+            Ending = reason;
+            stopped.Set();
+            Hands now = hands;
+            if (now != null) now.Block("已经停了");
+            Task last = tell ? Say("bye", "text", reason) : Task.FromResult(true);
+            Show("over");
+            Task.Run(async delegate {
+                await Task.WhenAny(last, Task.Delay(1500)).ConfigureAwait(false);
+                ClientWebSocket ws = socket;
+                if (ws != null)
+                    try { using (var limit = new CancellationTokenSource(1000)) await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", limit.Token).ConfigureAwait(false); }
+                    catch (Exception) { }  // 已经断了
+                stop.Cancel();
+            });
+        }
+
+        // ---- 服务器说的 ----
+
+        void Take(ClientWebSocket ws, Dictionary<string, object> data)
+        {
+            if (data == null) return;
+            try
+            {
+                switch (Pick.Text(data, "t"))
+                {
+                    case "start":
+                        Task.Run(() => Begin(ws, data));
+                        break;
+                    case "view":
+                        wanted.Enqueue(View.Parse(Pick.Any(data, "view") as Dictionary<string, object>));
+                        acked.Set();
+                        break;
+                    case "act":
+                        Do(data);
+                        break;
+                    case "cancel":
+                        if (hands != null) hands.Cancel("取消了");
+                        break;
+                    case "windows":
+                        if (agreed) Task.Run(delegate { Dictionary<string, object> list = Desktop.List(); list["t"] = "windows"; Say(list); });
+                        break;
+                    case "status":
+                        Status = Clean(Pick.Text(data, "text"), 40);
+                        Changed();
+                        break;
+                    case "ack":
+                        flow.Ack((int)Pick.Number(data, "n", 0));
+                        acked.Set();
+                        break;
+                    case "stop":
+                        End(Clean(Pick.Text(data, "reason", "对方结束了操作"), 60), false);
+                        break;
+                }
+            }
+            catch (Wrong wrong) { Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", wrong.Message } }); }
+        }
+
+        public static string Clean(string text, int most)
+        {
+            text = Regex.Replace(text, @"\s+", " ").Trim();
+            return text.Length > most ? text.Substring(0, most) : text;
+        }
+
+        void Do(Dictionary<string, object> data)
+        {
+            int seq = 0;
+            try
+            {
+                seq = (int)Pick.Number(data, "seq", 0);
+                Act act = Act.Parse(data);
+                Hands now = hands;
+                if (!Control || now == null) throw new Wrong("对方没有开放键盘鼠标");
+                now.Add(act);
+            }
+            catch (Wrong wrong) { Finished(seq, false, Math.Max(0, wrong.Step), wrong.Message); }
+        }
+
+        void Finished(int seq, bool ok, int step, string text)
+        {
+            var data = new Dictionary<string, object> { { "t", "done" }, { "seq", seq }, { "ok", ok }, { "at", UnixNow } };
+            if (!ok) { data["step"] = step; data["text"] = text; }
+            Say(data);
+        }
+
+        /// <summary>要开始了：先看权限，该问就问。重连后再来一次 start，同意过的不再问。</summary>
+        async Task Begin(ClientWebSocket ws, Dictionary<string, object> data)
+        {
+            bool control;
+            View first = null;
+            string badView = "";
+            try
+            {
+                Title = Clean(Pick.Text(data, "title"), 60);
+                control = Pick.Any(data, "control") as bool? == true && permits[Permits.Control] != Permits.Never;
+                try { first = View.Parse(Pick.Any(data, "view") as Dictionary<string, object>); }
+                catch (Wrong wrong) { badView = wrong.Message; }
+            }
+            catch (Wrong) { return; }
+            if (permits[Permits.Picture] == Permits.Never) { Refuse("对方没有开放看屏幕"); return; }
+            if (!agreed || (control && !agreedControl))
+            {
+                string verdict = control ? permits.Together(Permits.Picture, Permits.Control) : permits[Permits.Picture];
+                if (verdict != Permits.Always)
+                {
+                    Show("asking");
+                    bool yes = false;
+                    try { yes = await agree(Title, control, stop.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { }
+                    if (!yes) { Refuse("对方没有同意，或者 60 秒内没有选择"); return; }
+                }
+                agreed = true;
+                agreedControl |= control;
+            }
+            if (over != 0) return;
+            if (guard == null)
+            {
+                guard = new Guard();
+                guard.Emergency = delegate { Stop("对方按了停止"); };
+                new Thread(Watch) { IsBackground = true, Name = "看着", Priority = ThreadPriority.AboveNormal }.Start();
+            }
+            // 分不清是不是对方在动，就不敢替他动
+            if (control && !guard.Working) control = false;
+            if (control && hands == null) hands = new Hands { Find = history.Find, Drift = Drift, Dodge = at => Dodge(at), Done = Finished };
+            Control = control;
+            if (control) { if (Why.Length > 0) hands.Block(Reason(Why)); else hands.Unblock(); }
+            if (over != 0) { if (hands != null) hands.Dispose(); return; }  // 刚好这时候停了
+            if (socket != ws) return;  // 问的这会儿断了，重连后会再来
+            Dictionary<string, object> ready = Desktop.List();
+            ready["t"] = "ready";
+            ready["control"] = control;
+            Say(ready);
+            if (Why.Length > 0) Say("paused", "why", Why);
+            if (badView.Length > 0) Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", badView } });
+            new Thread(delegate() { Pump(ws, first); }) { IsBackground = true, Name = "画面" }.Start();
+            Show("on");
+        }
+
+        void Refuse(string text)
+        {
+            Say("refused", "text", text);
+            End(text, false);
+        }
+
+        /// <summary>对方改了权限。收回去的马上生效；新放开的等下一场。</summary>
+        public void PermitsChanged()
+        {
+            if (!agreed) return;
+            if (permits[Permits.Picture] == Permits.Never) { Stop("对方收回了看屏幕的权限"); return; }
+            if (!Control || permits[Permits.Control] != Permits.Never) return;
+            Control = false;
+            hands.Block("对方收回了键盘鼠标的权限");
+            Changed();
+        }
+
+        // ---- 对方说了算 ----
+
+        public void Pause(bool on) { pauses.Button = on; Guard now = guard; if (now != null) now.Nudge.Set(); }
+
+        static string Reason(string why)
+        {
+            return why == "user" ? "对方正在用键盘鼠标，停手 3 秒后继续" : why == "button" ? "对方点了暂停" : "电脑上弹出了管理员确认或锁了屏，等对方处理";
+        }
+
+        void Watch()
+        {
+            var signals = new WaitHandle[] { guard.Acted, guard.Nudge, stopped };
+            long checkedAt = -1000;
+            while (over == 0)
+            {
+                int which = WaitHandle.WaitAny(signals, 100);
+                if (which == 2) return;
+                long now = Now;
+                if (which == 0) pauses.User(now);
+                if (now - checkedAt >= 150) { pauses.Secure = Win.SecureDesktop(); checkedAt = now; }
+                string why = pauses.Why(now);
+                if (!Control && why == "user") why = "";  // 只是看，不碍事
+                Hands doing = hands;
+                if (doing != null && why != "secure") doing.ReleaseStuck();
+                if (why == Why) continue;
+                if (doing != null) { if (why.Length > 0) doing.Block(Reason(why)); else if (Control) doing.Unblock(); }
+                Why = why;
+                if (why.Length > 0) Say("paused", "why", why); else Say("resumed");
+                Changed();
+            }
+        }
+
+        // ---- 画面 ----
+
+        /// <summary>发那一帧之后，窗口或目标挪了多少。</summary>
+        Spot Drift(Frame frame)
+        {
+            if (frame.Window != 0)
+            {
+                var window = new IntPtr(frame.Window);
+                if (!Win.IsWindow(window)) throw new Wrong("窗口已经关了");
+                if (Win.IsIconic(window)) throw new Wrong("窗口收到任务栏里去了");
+                Box now = Win.Bounds(window);
+                return new Spot(now.X - frame.Rect.X, now.Y - frame.Rect.Y);
+            }
+            Viewer looking = viewer;
+            if (!frame.Target.HasValue || looking == null || looking.Serial != frame.View) return new Spot();
+            if (looking.Lost && !frame.Lost) throw new Wrong("画面里跟着的那块现在找不到了");
+            Box target = looking.Target;
+            return new Spot(target.X - frame.Target.Value.X, target.Y - frame.Target.Value.Y);
+        }
+
+        void Pump(ClientWebSocket ws, View first)
+        {
+            try
+            {
+                using (var eye = new Eye())
+                using (var beat = new Beat())
+                {
+                    if (first == null) first = new View();
+                    Pump(ws, eye, beat, first);
+                }
+            }
+            catch (Exception) { if (over == 0) ws.Abort(); }  // 断开重连，重新来过
+        }
+
+        void Pump(ClientWebSocket ws, Eye eye, Beat beat, View first)
+        {
+            // 重连后要的还是断线前那块，就接着跟，不重新取样
+            Viewer now = viewer != null && first.Same(viewer.Spec) ? viewer : null;
+            if (now != null) first = null;
+            Frame last = null;
+            Spot pointer = new Spot();
+            bool fresh = true;  // 连上、换画面后的第一帧一定带图
+            long busyAt = Now, sentAt = 0;
+            double due = Now;
+            byte[] packet = new byte[300000];
+            while (over == 0 && socket == ws && ws.State == WebSocketState.Open)
+            {
+                if (!flow.CanSend(Now))
+                {
+                    if (flow.Oldest(Now) > DeadMs) { ws.Abort(); return; }  // 对面早就没了
+                    WaitHandle.WaitAny(new WaitHandle[] { acked, stopped }, 20);
+                    continue;
+                }
+                bool seen = false;
+                View want = first;
+                if (first != null || wanted.TryDequeue(out want))
+                {
+                    bool starting = first != null;
+                    first = null;
+                    try
+                    {
+                        var tried = new Viewer(want, ++views);
+                        if (tried.Window != IntPtr.Zero && Win.IsIconic(tried.Window))
+                        {
+                            if (!Control || Why.Length > 0) throw new Wrong("窗口收在任务栏里，看不到");
+                            Win.ShowWindow(tried.Window, 9);
+                            stopped.WaitOne(350);
+                        }
+                        if (!tried.Grab(eye)) { if (starting) throw new Wrong(""); throw new Wrong("现在抓不到那块画面"); }
+                        viewer = now = tried;
+                        fresh = seen = true;
+#if TESTS
+                        Console.WriteLine("speed " + Speed.Say());
+#endif
+                        if (!starting) Say(new Dictionary<string, object> { { "t", "view" }, { "ok", true }, { "n", frames + 1 } });
+                    }
+                    catch (Wrong wrong)
+                    {
+                        if (wrong.Message.Length > 0) Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", wrong.Message } });
+                        if (now == null) viewer = now = new Viewer(new View { Fps = want.Fps, Max = want.Max, Quality = want.Quality }, ++views);  // 一开始就没有能看的，先看主屏
+                    }
+                }
+                if (!seen)
+                    try { seen = now.Grab(eye); }
+                    catch (Wrong) { now.Lost = true; }  // 窗口关了、屏幕拔了，停在最后那张
+                Spot at;
+                bool hasPointer = Win.GetCursorPos(out at);
+                bool changed = seen && (fresh || last == null || !eye.Rect.Same(last.Rect) || eye.Changed()), moved = hasPointer && (at.X != pointer.X || at.Y != pointer.Y);
+                long tick = Now;
+                if (last != null && last.Lost != now.Lost) moved = true;  // 只是找到或找不到，也说一声
+                if (changed || (!fresh && (moved || tick - sentAt >= 1000)))
+                {
+                    var frame = new Frame { N = ++frames, At = UnixNow, Tick = tick, Same = !changed, Lost = now.Lost, View = now.Serial, Window = now.Window.ToInt64(), Cursor = hasPointer ? at : (Spot?)null };
+                    if (now.Spec.Mode == "target") frame.Target = now.Target;
+                    int length = 0;
+                    if (changed)
+                    {
+                        MemoryStream image = eye.Pack(now.Spec.Max, now.Spec.Quality);
+                        length = (int)image.Length;
+                        frame.W = eye.Wide; frame.H = eye.High; frame.Rect = eye.Rect;
+                        eye.Remember();
+                        byte[] head = frame.Head();
+                        if (packet.Length < head.Length + length) packet = new byte[(head.Length + length) * 3 / 2];
+                        Buffer.BlockCopy(head, 0, packet, 0, head.Length);
+                        Buffer.BlockCopy(image.GetBuffer(), 0, packet, head.Length, length);
+                        length += head.Length;
+                    }
+                    else
+                    {
+                        frame.W = last.W; frame.H = last.H; frame.Rect = last.Rect;
+                        byte[] head = frame.Head();
+                        Buffer.BlockCopy(head, 0, packet, 0, head.Length);
+                        length = head.Length;
+                    }
+                    history.Add(frame);
+                    flow.Sent(frame);
+                    long packedAt = Now;
+                    Queue(ws, packet, length, WebSocketMessageType.Binary).Wait();
+#if TESTS
+                    if (changed) Speed.Note(packedAt - tick, Now - packedAt, length);
+#endif
+                    last = frame;
+                    pointer = at;
+                    fresh = false;
+                    sentAt = tick;
+                    if (changed || moved) busyAt = tick;
+                }
+                // 两秒没动静就看得慢一点，省电；一有变化马上回到原来的速度
+                double gap = tick - busyAt > 2000 ? Math.Max(125, 1000.0 / now.Spec.Fps) : 1000.0 / now.Spec.Fps;
+                due = Math.Max(due + gap, Now);
+                if (wanted.IsEmpty && due - Now > 1) beat.Wait(due - Now, stopped);
+            }
+        }
+    }
+
+#if TESTS
+    /// <summary>测速用：每帧花在哪里。</summary>
+    static class Speed
+    {
+        static int count;
+        static long grab, send, bytes;
+        public static void Note(long work, long wait, int size) { Interlocked.Increment(ref count); Interlocked.Add(ref grab, work); Interlocked.Add(ref send, wait); Interlocked.Add(ref bytes, size); }
+        public static string Say()
+        {
+            int n = Math.Max(1, count);
+            string text = count + " 帧，每帧压缩 " + ((double)grab / n).ToString("0.0") + " ms，发送 " + ((double)send / n).ToString("0.0") + " ms，" + bytes / n / 1024 + " KB";
+            count = 0; grab = send = bytes = 0;
+            return text;
+        }
+    }
+#endif
+}

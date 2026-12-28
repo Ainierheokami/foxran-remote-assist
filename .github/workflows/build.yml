@@ -1,7 +1,7 @@
 name: build
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
     tags: ["v*"]
   pull_request:
 permissions:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: 编译并测试
@@ -20,8 +20,22 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           ./out/AssistTests.exe shots shots
           if ($LASTEXITCODE) { exit 1 }
+      - name: 真桌面上走一遍
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 2
+          ./out/AssistTests.exe island shots
+          $island = $LASTEXITCODE
+          pip install --quiet aiohttp==3.12.15 pillow==11.3.0 psutil==7.0.0
+          python windows/tests/loop.py out --desktop
+          if ($LASTEXITCODE -or $island) { exit 1 }
+      - name: 算校验值
+        shell: pwsh
+        run: |
           (Get-FileHash out/FoxranAssist.exe).Hash.ToLower() + "  FoxranAssist.exe" | Tee-Object out/FoxranAssist.exe.sha256
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: FoxranAssist
           path: |

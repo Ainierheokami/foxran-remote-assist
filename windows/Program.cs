@@ -6,8 +6,8 @@ using System.Windows;
 [assembly: AssemblyTitle("Foxran 远程协助")]
 [assembly: AssemblyProduct("Foxran 远程协助")]
 [assembly: AssemblyDescription("让别人在你同意后帮你检查电脑")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
 namespace FoxranAssist
@@ -15,12 +15,14 @@ namespace FoxranAssist
     static class Program
     {
         [STAThread]
-        static void Main(string[] args)
+        internal static void Main(string[] args)
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             app.DispatcherUnhandledException += delegate(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) {
+                var window = app.MainWindow as MainWindow;
+                if (window != null) window.StopNow();  // 先松手断开，再说出了什么事
                 MessageBox.Show("程序出错，已经断开：\n" + e.Exception.Message, "Foxran 远程协助");
-                Environment.Exit(1);  // 出了错就停，不带着不明状态继续连着
+                Environment.Exit(1);  // 不带着不明状态继续连着
             };
             // 换成管理员身份重新打开时，由自己带上这两样。只省得再输一遍，到同意页就停
             int at = Array.IndexOf(args, "--server"), code = Array.IndexOf(args, "--code");

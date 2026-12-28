@@ -24,7 +24,7 @@ namespace FoxranAssist
         public string Id, Kind, Title, Reason, Impact, Detail = "", Output = "", Status = "";
         public Dictionary<string, object> Args;
         public DateTime At = DateTime.Now;
-        public bool Finished, Changed, Auto;  // Auto：客户说过这种不用再问
+        public bool Finished, Changed, Auto;  // Auto：客户把这项设成了直接允许
         public string Arg(string key)
         {
             object value;
@@ -32,7 +32,7 @@ namespace FoxranAssist
         }
     }
 
-    public class Offer { public string Operator, Scope; public int Minutes; public string[] Auto = new string[0]; }
+    public class Offer { public string Operator; public int Minutes; }
 
     /// <summary>服务器给出的、能直接给客户看的错误。</summary>
     public class ServerSaid : Exception
@@ -97,14 +97,17 @@ namespace FoxranAssist
     {
         Task<bool> Allow(Op op, CancellationToken stop);
         Task<bool> AllowFolder(Op op, string folder, CancellationToken stop);
-        Task<byte[]> Screenshot(Op op, CancellationToken stop);
+        Task<byte[]> Screenshot(Op op, View view, CancellationToken stop);
+        /// <summary>列出屏幕和窗口，窗口标题可能有隐私。</summary>
+        Task<bool> AllowList(Op op, CancellationToken stop);
+        /// <summary>对方想多要几项权限，逐项选。返回每项新的值。</summary>
+        Task<Dictionary<string, string>> Grant(Op op, string[] want, CancellationToken stop);
+        Task<bool> AllowLive(string title, bool control, CancellationToken stop);
     }
 
     public class Session
     {
-        public const string Version = "1.2";
-        /// <summary>客户可以说「不用再问我」的几种事。</summary>
-        public const string Folders = "folder", Shots = "screenshot", Commands = "run", Files = "write_file";
+        public const string Version = "2.0";
         const int MaxText = 200000, MaxFile = 4000000;
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 32000000 };
 
@@ -114,16 +117,20 @@ namespace FoxranAssist
         readonly SemaphoreSlim oneAtATime = new SemaphoreSlim(1, 1);
         readonly List<string> have = new List<string>();
         readonly List<string> folders = new List<string>();
+        readonly HashSet<string> livesOver = new HashSet<string>();  // 停掉的那一场，服务器再提也不连
+        CancellationTokenSource polling;
+        string token = "";
         int ended;
 
         public readonly Uri Server;
         public readonly List<Op> Ops = new List<Op>();
-        readonly HashSet<string> auto = new HashSet<string>();
-        public string Scope = "view";
+        public readonly Permits Permits = new Permits();
+        public volatile Live Live;
         public DateTime Started, Until;
         public bool Online = true;
         public event Action Changed = delegate { };
         public event Action<string> Ended = delegate { };
+        public event Action<Live> LiveStarted = delegate { };
 
         public Session(Uri server, IConsent consent)
         {
@@ -134,16 +141,21 @@ namespace FoxranAssist
             http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { BaseAddress = server, Timeout = TimeSpan.FromSeconds(90) };
         }
 
-        // ---- 哪些不用再问（只能由客户在这边改，服务器改不了） ----
+        // ---- 权限（只能由客户在这边改，服务器改不了） ----
 
-        public string[] Auto
+        /// <summary>改了马上生效，也马上告诉服务器，不等这次长轮询结束。</summary>
+        public void SetPermits(Dictionary<string, string> chosen)
         {
-            get { lock (auto) return auto.ToArray(); }
-            set { lock (auto) { auto.Clear(); auto.UnionWith(value); } Changed(); }
+            Permits.Take(chosen);
+            if (Permits[Permits.Folder] == Permits.Never) lock (folders) folders.Clear();
+            Live now = Live;
+            if (now != null) now.PermitsChanged();
+            CancellationTokenSource waiting = polling;
+            if (waiting != null) try { waiting.Cancel(); } catch (ObjectDisposedException) { }
+            Changed();
         }
 
-        public void StopAsking(string kind) { Auto = Auto.Concat(new[] { kind }).ToArray(); }
-        bool NoNeedToAsk(string kind) { lock (auto) return auto.Contains(kind); }
+        public void StopAsking(params string[] kinds) { SetPermits(kinds.ToDictionary(kind => kind, kind => Permits.Always)); }
 
         // ---- 服务器地址和配对码 ----
 
@@ -199,18 +211,16 @@ namespace FoxranAssist
         public async Task<Offer> Look(string code)
         {
             Dictionary<string, object> data = await Post("look", new { code = code }, stop.Token).ConfigureAwait(false);
-            object suggested;
-            data.TryGetValue("auto", out suggested);
-            var auto = suggested as object[] ?? new object[0];
-            return new Offer { Auto = auto.Select(Convert.ToString).ToArray(), Operator = Convert.ToString(data["operator"]), Scope = Convert.ToString(data["scope"]), Minutes = Convert.ToInt32(data["minutes"]) };
+            object protocol;
+            if (!data.TryGetValue("protocol", out protocol) || Convert.ToInt32(protocol) != 2) throw new ServerSaid(0, "服务器和这个程序的版本对不上，请协助人更新服务器，或者重新下载程序");
+            return new Offer { Operator = Convert.ToString(data["operator"]), Minutes = Convert.ToInt32(data["minutes"]) };
         }
 
-        public async Task Join(string code, string agreedScope)
+        public async Task Join(string code)
         {
-            Dictionary<string, object> data = await Post("join", new { code = code, info = Queries.Info(), device = DeviceId.For(Server) }, stop.Token).ConfigureAwait(false);
-            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Convert.ToString(data["token"]));
-            // 以客户看着同意的那份权限为准，服务器后来说什么都不算
-            Scope = agreedScope == "edit" && Convert.ToString(data["scope"]) == "edit" ? "edit" : "view";
+            Dictionary<string, object> data = await Post("join", new { code = code, info = Queries.Info(), device = DeviceId.For(Server), allow = Permits.All(), protocol = 2 }, stop.Token).ConfigureAwait(false);
+            token = Convert.ToString(data["token"]);
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             Started = DateTime.Now;
             Until = Started.AddSeconds(Convert.ToInt32(data["seconds_left"]));
             var ignored = Task.Run(new Func<Task>(Listen));
@@ -221,30 +231,71 @@ namespace FoxranAssist
             while (!stop.IsCancellationRequested)
             {
                 bool lost = false;
+                var again = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                polling = again;
                 try
                 {
                     string[] now;
                     lock (have) now = have.ToArray();
-                    Dictionary<string, object> data = await Post("poll", new { have = now, auto = Auto }, stop.Token).ConfigureAwait(false);
+                    Dictionary<string, object> data = await Post("poll", new { have = now, allow = Permits.All() }, again.Token).ConfigureAwait(false);
                     SetOnline(true);
                     DateTime until = DateTime.Now.AddSeconds(Convert.ToInt32(data["seconds_left"]));
                     if (until < Until) Until = until;  // 只会变短，延长要客户重新同意
                     var op = data["op"] as Dictionary<string, object>;
                     if (op != null) Take(op);
+                    FollowLive(Pick.Any(data, "live") as Dictionary<string, object>);
                 }
                 catch (ServerSaid said)
                 {
                     if (said.Code == 410) { Finish(said.Message); return; }
                     lost = true;
                 }
-                catch (OperationCanceledException) { lost = true; }  // 也包括 HttpClient 自己超时
+                catch (OperationCanceledException) { lost = !again.IsCancellationRequested; }  // 改了权限会自己取消重来；HttpClient 超时才算断
                 catch (Exception) { lost = true; }
+                finally { polling = null; again.Dispose(); }
                 if (!lost) continue;
                 SetOnline(false);
                 if (DateTime.Now >= Until) { Finish("到时间了"); return; }
                 try { await Task.Delay(3000, stop.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
             }
+        }
+
+        /// <summary>服务器说要开实时操控，就去连；停过的那一场不再连。</summary>
+        void FollowLive(Dictionary<string, object> wanted)
+        {
+            string id = wanted == null ? "" : Convert.ToString(Pick.Any(wanted, "id"));
+            Live now = Live;
+            if (now != null)
+            {
+                if (id != now.Id && now.State == "offline") now.Stop("对方结束了操作");  // 断线的时候服务器那边已经不要了
+                return;
+            }
+            if (id.Length == 0 || livesOver.Contains(id)) return;
+            livesOver.Add(id);
+            var op = new Op { Id = "", Kind = "live", Title = "实时操作", Reason = "", Impact = "" };
+            var live = new Live(Server, token, id, Permits, (title, control, cancel) => consent.AllowLive(title, control, cancel));
+            live.Changed += delegate {
+                if (live.State == "on" && !op.Finished)
+                {
+                    op.Title = live.Control ? "实时操作电脑" : "实时看屏幕";
+                    op.Reason = live.Title;
+                    op.Changed = live.Control;
+                }
+                Changed();
+            };
+            lock (Ops) Ops.Add(op);
+            Live = live;
+            LiveStarted(live);
+            Changed();
+            Task.Run(async delegate {
+                await live.Run().ConfigureAwait(false);
+                op.Finished = true;
+                op.Status = live.Began ? "已结束" : "没有开始";
+                op.Output = live.Ending;
+                Live = null;
+                Changed();
+            });
         }
 
         void SetOnline(bool value)
@@ -280,6 +331,8 @@ namespace FoxranAssist
         bool Finish(string reason)
         {
             if (Interlocked.Exchange(ref ended, 1) == 1) return false;
+            Live now = Live;
+            if (now != null) now.Stop("协助结束了");
             stop.Cancel();
             Ended(reason);
             return true;
@@ -305,9 +358,9 @@ namespace FoxranAssist
                         if (picture != null) image = Convert.ToBase64String(picture);
                         else text = (string)result;
                         state = "done";
-                        op.Status = op.Kind == "run" || op.Kind == "write_file" || op.Kind == "screenshot" ? (op.Auto ? "已自动允许" : "你已同意") : "完成";
+                        op.Status = op.Kind == "run" || op.Kind == "write_file" || op.Kind == "screenshot" || op.Kind == "windows" || op.Kind == "request" ? (op.Auto ? "已自动允许" : "你已同意") : "完成";
                     }
-                    catch (Refused refused) { state = "refused"; text = refused.Message; op.Status = "你已拒绝"; }
+                    catch (Refused refused) { state = "refused"; text = refused.Message; op.Status = refused.Closed ? "你没有开放" : "你已拒绝"; }
                     catch (OperationCanceledException) { op.Status = "已停止"; throw; }
                     catch (Exception error) { text = error.Message; op.Status = "没做成"; }
                     if (text.Length > MaxText) text = text.Substring(0, MaxText) + "\n（太长，后面的没有传）";
@@ -325,7 +378,11 @@ namespace FoxranAssist
             catch (OperationCanceledException) { }
         }
 
-        class Refused : Exception { public Refused(string message) : base(message) { } }
+        class Refused : Exception
+        {
+            public readonly bool Closed;  // 权限本来就关着，没有问过
+            public Refused(string message, bool closed = false) : base(message) { Closed = closed; }
+        }
 
         /// <summary>只看不改的几种，标题由这边写：服务器说在“查系统信息”不等于真的在查系统信息。</summary>
         static void Describe(Op op)
@@ -334,6 +391,8 @@ namespace FoxranAssist
             else if (op.Kind == "list_dir") { op.Title = "查看文件夹 " + op.Arg("path"); op.Detail = op.Arg("path"); }
             else if (op.Kind == "read_file") { op.Title = "读取文件 " + Path.GetFileName(op.Arg("path")); op.Detail = op.Arg("path"); }
             else if (op.Kind == "screenshot") op.Title = "截取屏幕";
+            else if (op.Kind == "windows") op.Title = "看看开着哪些窗口";
+            else if (op.Kind == "request") op.Title = "请你放开几项权限";
             else if (op.Kind == "run") op.Detail = op.Arg("command");
             else if (op.Kind == "write_file") op.Detail = op.Arg("path") + "\n\n" + op.Arg("content");
             op.Title = Regex.Replace(op.Title, @"\s+", " ").Trim();
@@ -350,10 +409,23 @@ namespace FoxranAssist
                 case "read_file":
                     return ReadText(await Permitted(op, true).ConfigureAwait(false));
                 case "screenshot":
-                    op.Auto = NoNeedToAsk(Shots);
-                    byte[] picture = await consent.Screenshot(op, stop.Token).ConfigureAwait(false);
+                    op.Auto = Allowed(Permits.Picture);
+                    byte[] picture = await consent.Screenshot(op, View.Parse(op.Args, true), stop.Token).ConfigureAwait(false);
                     if (picture == null) throw new Refused("对方没有发送截图");
                     return picture;
+                case "windows":
+                    op.Auto = Allowed(Permits.Picture);
+                    if (!op.Auto && !await consent.AllowList(op, stop.Token).ConfigureAwait(false)) throw new Refused("对方没有同意，或者 60 秒内没有选择");
+                    return Pick.Write(Desktop.List());
+                case "request":
+                    var asked = (Pick.Any(op.Args, "want") as object[] ?? new object[0]).Select(Convert.ToString).ToArray();
+                    string[] want = Permits.Kinds.Where(asked.Contains).ToArray();
+                    if (want.Length == 0) throw new InvalidOperationException("没有写要哪几项权限");
+                    Dictionary<string, string> given = await consent.Grant(op, want, stop.Token).ConfigureAwait(false);
+                    stop.Token.ThrowIfCancellationRequested();
+                    if (given != null) SetPermits(given);
+                    if (given == null || given.Values.All(value => value == Permits.Never)) throw new Refused("对方没有放开这几项");
+                    return Pick.Write(Permits.All());
                 case "run":
                     await MustAgree(op).ConfigureAwait(false);
                     op.Changed = true;
@@ -370,10 +442,17 @@ namespace FoxranAssist
             }
         }
 
+        /// <summary>直接允许返回 true，要问返回 false，不许就直接拒绝。服务器说什么都不算。</summary>
+        bool Allowed(string kind)
+        {
+            string value = Permits[kind];
+            if (value == Permits.Never) throw new Refused("对方没有开放这项权限", true);
+            return value == Permits.Always;
+        }
+
         async Task MustAgree(Op op)
         {
-            if (Scope != "edit") throw new Refused("这次只同意了查看，不能改动");
-            op.Auto = NoNeedToAsk(op.Kind);
+            op.Auto = Allowed(op.Kind);
             if (!op.Auto && !await consent.Allow(op, stop.Token).ConfigureAwait(false)) throw new Refused("对方没有同意，或者 60 秒内没有选择");
             stop.Token.ThrowIfCancellationRequested();
         }
@@ -393,14 +472,15 @@ namespace FoxranAssist
 
         async Task<string> Permitted(Op op, bool isFile)
         {
+            bool free = Allowed(Permits.Folder);
             // 用系统解析出来的真实位置：允许的文件夹里可能有通往别处的链接
             string path = RealPath.Of(FullPath(op.Arg("path")));
             if (isFile == Directory.Exists(path)) throw new InvalidOperationException(isFile ? "这是个文件夹" : "这不是文件夹");
             op.Detail = path;
             string folder = isFile ? Path.GetDirectoryName(path) : path;
-            if (NoNeedToAsk(Folders) || folders.Any(allowed => Inside(folder, allowed))) return path;
+            lock (folders) if (free || folders.Any(allowed => Inside(folder, allowed))) return path;
             if (!await consent.AllowFolder(op, folder, stop.Token).ConfigureAwait(false)) throw new Refused("对方不同意看这个文件夹");
-            folders.Add(folder);
+            lock (folders) folders.Add(folder);
             return path;
         }
 
