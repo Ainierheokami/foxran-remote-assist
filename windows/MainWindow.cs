@@ -276,10 +276,10 @@ namespace FoxranAssist
             stack.Children.Add(where);
 
             var foot = new StackPanel();
-            foreach (TextBlock line in new[] { Say("陌生来电，或者自称客服、公安让你打开的，请关掉", 13, Amber, true), Say("只在你主动打开时运行，关掉窗口就断开", 12, Gray, false, 6) })
+            foreach (TextBlock tip in new[] { Say("陌生来电，或者自称客服、公安让你打开的，请关掉", 13, Amber, true), Say("只在你主动打开时运行，关掉窗口就断开", 12, Gray, false, 6) })
             {
-                line.TextAlignment = TextAlignment.Center;
-                foot.Children.Add(line);
+                tip.TextAlignment = TextAlignment.Center;
+                foot.Children.Add(tip);
             }
             Show(stack, foot);
             paint();
