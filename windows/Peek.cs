@@ -29,7 +29,6 @@ namespace FoxranAssist
 
         const int Format = 87, Buffers = 2;
         readonly Retry retry = new Retry();
-        readonly Beat beat = new Beat();
         Card card;
         IntPtr window, wrapped, pool, session;
         Com.GetFn next;
@@ -41,8 +40,8 @@ namespace FoxranAssist
         /// <summary>系统的黄框关掉了没有。Windows 11 才关得掉，关不掉就留着。</summary>
         public bool Borderless { get; private set; }
 
-        /// <summary>看看窗口有没有新画面，最多等 wait 毫秒。box 是窗口现在看得见的范围，大小对不上就不用。</summary>
-        public Got Next(IntPtr wanted, Box box, int wait)
+        /// <summary>看看窗口有没有新画面，不等。box 是窗口现在看得见的范围，大小对不上就不用。</summary>
+        public Got Next(IntPtr wanted, Box box)
         {
             if (session == IntPtr.Zero || window != wanted)
             {
@@ -52,22 +51,17 @@ namespace FoxranAssist
                 if (!Open(wanted)) { Close(); retry.Fail(); return Got.No; }
             }
             bool fresh = false;
-            for (double left = wait; ; left -= 2)
+            for (IntPtr frame; next(pool, out frame) >= 0 && frame != IntPtr.Zero; )
             {
-                for (IntPtr frame; next(pool, out frame) >= 0 && frame != IntPtr.Zero; )
-                {
-                    // 攒着的都取出来，只留最新的
-                    bool resized, ok = Take(frame, out resized);
-                    Shut(frame);
-                    if (!ok) { Close(); retry.Fail(); return Got.No; }
-                    if (resized) { filled = false; return Got.No; }  // 正在改大小，等下一张
-                    fresh = true;
-                }
-                if (fresh || left <= 0 || !filled) break;
-                beat.Wait(2, never);
+                // 攒着的都取出来，只留最新的
+                bool resized, ok = Take(frame, out resized);
+                Shut(frame);
+                if (!ok) { Close(); retry.Fail(); return Got.No; }
+                if (resized) { filled = false; return Got.No; }  // 正在改大小，等下一张
+                fresh = true;
             }
             if (!filled) return Got.No;
-            if (Math.Abs(size.W - box.W) > 0 || Math.Abs(size.H - box.H) > 0)
+            if (size.W != box.W || size.H != box.H)
             {
                 // 刚改大小时会差一下；一直对不上的（少数自己画边框的窗口）就不用这个办法了
                 if (++odd > 60) { Close(); retry.Fail(true); }
@@ -76,7 +70,6 @@ namespace FoxranAssist
             odd = 0;
             return fresh ? Got.New : Got.Same;
         }
-        static readonly System.Threading.ManualResetEvent never = new System.Threading.ManualResetEvent(false);
 
         public bool Read(Box part, int wide, int high, Surface to)
         {
@@ -174,6 +167,6 @@ namespace FoxranAssist
             filled = Borderless = false;
         }
 
-        public void Dispose() { Close(); beat.Dispose(); }
+        public void Dispose() { Close(); }
     }
 }

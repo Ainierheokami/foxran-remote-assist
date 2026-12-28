@@ -11,6 +11,27 @@ using System.Threading.Tasks;
 
 namespace FoxranAssist
 {
+    /// <summary>隔多久看一次。</summary>
+    sealed class Pace
+    {
+        double due, changed = -1000;
+        public Pace(double now) { due = now; }
+
+        /// <summary>画面正在动，只是这一刻刚好还没有新的：过两毫秒再问，别空过一拍。cheap：再问一次不费力气的才这样。</summary>
+        public bool Early(bool fresh, bool cheap, double now)
+        {
+            if (fresh) changed = now;
+            return !fresh && cheap && now - changed < 200;
+        }
+
+        /// <summary>看完一次，离下一次还有几毫秒。慢了一点下一拍赶上，慢多了就算了，平均不会超过说好的速度。</summary>
+        public double Next(double gap, double now)
+        {
+            due = Math.Max(due + gap, now - gap / 2);
+            return due - now;
+        }
+    }
+
     /// <summary>正在看的那块画面，窗口挪了、目标动了都跟着。</summary>
     sealed class Viewer
     {
@@ -34,11 +55,7 @@ namespace FoxranAssist
         public Box Target { get { lock (gate) return target; } }
         public bool Lost { get { lock (gate) return lost; } set { lock (gate) lost = value; } }
 
-        /// <summary>画面正在动，而这一刻刚好还没有新的：最多等几毫秒，别空过一拍。屏幕多半 60 赫兹，一张 17 毫秒。</summary>
-        public static int Patience(bool moving, int fps) { return moving ? (int)Math.Min(20, 600.0 / fps) : 0; }
-
-        /// <summary>wait：没有新画面时最多等几毫秒。</summary>
-        public bool Grab(Eye eye, int wait = 0)
+        public bool Grab(Eye eye)
         {
 #if TESTS
             // 测试里的假锁屏只是换了个桌面，窗口还抓得到；这样装得和真锁屏一样
@@ -47,11 +64,11 @@ namespace FoxranAssist
             if (Window != IntPtr.Zero)
             {
                 bool ok = false;
-                try { ok = eye.Window(Window, Spec.Max, wait); }
+                try { ok = eye.Window(Window, Spec.Max); }
                 finally { Lost = !ok; }
                 return ok;
             }
-            return Spec.Mode == "target" ? Follow(eye) : eye.Screen(Desktop.Where(Spec), true, Spec.Max, wait);
+            return Spec.Mode == "target" ? Follow(eye) : eye.Screen(Desktop.Where(Spec), true, Spec.Max);
         }
 
         bool Follow(Eye eye)
@@ -484,9 +501,9 @@ namespace FoxranAssist
             if (now != null) first = null;
             Frame last = null;
             Spot pointer = new Spot();
-            bool fresh = true, moving = false;  // fresh：连上、换画面后的第一帧一定带图
+            bool fresh = true;  // 连上、换画面后的第一帧一定带图
             long busyAt = Now, sentAt = 0, excusedAt = -10000;
-            double due = Now;
+            var pace = new Pace(Now);
             byte[] packet = new byte[300000];
             while (over == 0 && socket == ws && ws.State == WebSocketState.Open)
             {
@@ -532,7 +549,7 @@ namespace FoxranAssist
                 }
                 if (!seen)
                 {
-                    try { seen = now.Grab(eye, Viewer.Patience(moving, now.Spec.Fps)); }
+                    try { seen = now.Grab(eye); }
                     catch (Wrong) { now.Lost = true; }  // 窗口关了、屏幕拔了，停在最后那张
                 }
                 if (last == null && !seen && Now - excusedAt >= 5000)
@@ -545,8 +562,14 @@ namespace FoxranAssist
                 Spot at;
                 bool hasPointer = Win.GetCursorPos(out at);
                 bool changed = seen && (fresh || last == null || !eye.Rect.Same(last.Rect) || eye.Changed()), moved = hasPointer && (at.X != pointer.X || at.Y != pointer.Y);
-                moving = changed;
                 long tick = Now;
+                // 两秒没动静就看得慢一点，省电；一有变化马上回到原来的速度
+                double gap = tick - busyAt > 2000 ? Math.Max(125, 1000.0 / now.Spec.Fps) : 1000.0 / now.Spec.Fps;
+                if (pace.Early(changed, eye.Cheap && now.Spec.Mode != "target", tick) && tick - sentAt < gap * 2)
+                {
+                    if (wanted.IsEmpty) beat.Wait(2, stopped);
+                    continue;
+                }
 #if TESTS
                 grabbing = clock.Elapsed.TotalMilliseconds - grabbing;
                 double packing = clock.Elapsed.TotalMilliseconds;
@@ -592,10 +615,8 @@ namespace FoxranAssist
                     sentAt = tick;
                     if (changed || moved) busyAt = tick;
                 }
-                // 两秒没动静就看得慢一点，省电；一有变化马上回到原来的速度
-                double gap = tick - busyAt > 2000 ? Math.Max(125, 1000.0 / now.Spec.Fps) : 1000.0 / now.Spec.Fps;
-                due = Math.Max(due + gap, Now - gap / 2);  // 慢了一点，下一拍赶上；慢多了就算了
-                if (wanted.IsEmpty && due - Now > 1) beat.Wait(due - Now, stopped);
+                double left = pace.Next(gap, Now);
+                if (wanted.IsEmpty && left > 1) beat.Wait(left, stopped);
             }
         }
     }

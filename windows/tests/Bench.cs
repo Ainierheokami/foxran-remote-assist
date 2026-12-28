@@ -237,9 +237,9 @@ namespace FoxranAssist
             using (var beat = new Beat())
             {
                 var viewer = new Viewer(view, 1);
-                double due = 0, started = -1;
+                double started = -1;
+                var pace = new Pace(0);
                 TimeSpan cpu = TimeSpan.Zero;
-                bool moving = false;
                 int none = 0;
                 while (started < 0 || clock.Elapsed.TotalMilliseconds - started < 3500)
                 {
@@ -251,7 +251,7 @@ namespace FoxranAssist
                         grabs.Clear(); packs.Clear();
                         bytes = none = 0;
                     }
-                    moving = viewer.Grab(eye, Viewer.Patience(moving, view.Fps)) && eye.Changed();
+                    bool moving = viewer.Grab(eye) && eye.Changed();
                     double grabbed = clock.Elapsed.TotalMilliseconds;
                     if (moving)
                     {
@@ -261,9 +261,10 @@ namespace FoxranAssist
                         grabs.Add(grabbed - from);
                         packs.Add(clock.Elapsed.TotalMilliseconds - grabbed);
                     }
+                    else if (pace.Early(false, eye.Cheap, grabbed)) { beat.Wait(2, never); continue; }
                     else none++;
-                    due = Math.Max(due + 1000.0 / view.Fps, clock.Elapsed.TotalMilliseconds - 500.0 / view.Fps);
-                    double left = due - clock.Elapsed.TotalMilliseconds;
+                    pace.Early(moving, eye.Cheap, grabbed);
+                    double left = pace.Next(1000.0 / view.Fps, clock.Elapsed.TotalMilliseconds);
                     if (left > 1) beat.Wait(left, never);
                 }
                 double spent = clock.Elapsed.TotalMilliseconds - started, used = (Process.GetCurrentProcess().TotalProcessorTime - cpu).TotalMilliseconds;

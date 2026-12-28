@@ -28,8 +28,8 @@ namespace FoxranAssist
 
         public Card Card { get; private set; }
 
-        /// <summary>看看这块地方有没有新画面，最多等 wait 毫秒。Same 和 New 之后都可以用 Read 读。</summary>
-        public Got Next(Box box, int wait)
+        /// <summary>看看这块地方有没有新画面，不等。Same 和 New 之后都可以用 Read 读。</summary>
+        public Got Next(Box box)
         {
             if (copier == IntPtr.Zero || !box.Cut(screen).Same(box))
             {
@@ -39,7 +39,7 @@ namespace FoxranAssist
             }
             FrameInfo info;
             IntPtr resource;
-            int result = acquire(copier, filled ? wait : 200, out info, out resource);
+            int result = acquire(copier, filled ? 0 : 200, out info, out resource);
             if (result == unchecked((int)0x887A0027)) return filled ? Got.Same : Got.No;  // 等不到新的，就是没变
             if (result < 0) { Close(); retry.Fail(); return Got.No; }  // 换了分辨率、锁屏、别的程序全屏：这次先退回，过会儿重新开
 #if TESTS

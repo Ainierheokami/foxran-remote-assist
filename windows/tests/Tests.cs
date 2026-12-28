@@ -221,8 +221,28 @@ namespace FoxranAssist
         }
 
         /// <summary>防坏人的那些：文字、地址、写到哪里、歇多久、编号文件、命令收干净。</summary>
+        /// <summary>照着节奏空跑十秒：系统每秒出 source 张新画面，每张要忙 work 毫秒，算出每秒发几张。</summary>
+        static double Paced(int fps, double source, double work)
+        {
+            var pace = new Pace(0);
+            double now = 0;
+            int sent = 0;
+            for (long last = -1; now < 10000; )
+            {
+                long newest = (long)(now * source / 1000);
+                bool fresh = newest != last;
+                if (pace.Early(fresh, true, now)) { now += 2; continue; }
+                if (fresh) { last = newest; sent++; now += sent % 10 == 0 ? work * 2 : work; }
+                now += Math.Max(0, pace.Next(1000.0 / fps, now));
+            }
+            return sent / 10.0;
+        }
+
         static void Guards()
         {
+            double fast = Paced(30, 60, 22), slow = Paced(30, 50, 22), usual = Paced(15, 60, 22), heavy = Paced(30, 60, 45), few = Paced(30, 12, 5);
+            Check(fast >= 29 && fast <= 30.3 && slow >= 28 && slow <= 30.3 && usual >= 14.9 && usual <= 15.2 && heavy > 15 && heavy < 23 && few >= 11.5 && few <= 12.2, "快慢节奏 " + string.Join(" ", new[] { fast, slow, usual, heavy, few }));
+
             // 文字
             Check(Plain.Line("好\u202Egpj.exe\u200B\n\n第二行\t\u0007完", 60) == "好gpj.exe 第二行 完", "标题去掉换行、颠倒文字的字和看不见的字");
             Check(Plain.Line(new string('长', 99), 10, "…") == new string('长', 10) + "…" && Plain.Line("abc🦊", 4) == "abc" && Plain.Line(null, 5) == "", "太长就截断，不切坏表情");

@@ -168,6 +168,8 @@ namespace FoxranAssist
         readonly Peek peek;
         Surface now, last, small;
         Box lastRect;
+        /// <summary>这次是系统现成给的，再问一次几乎不花力气。</summary>
+        public bool Cheap { get; private set; }
         bool still;          // 显卡说没变，这次没有重新抓
         Box part, lastPart;  // 真正要的那块在图里的位置
         public Box Rect;     // 它在桌面上的位置
@@ -220,13 +222,15 @@ namespace FoxranAssist
 
         /// <summary>
         /// 桌面上的一块，看到什么是什么。抓不到（多半是锁屏）返回 false。
-        /// mayRest：没变就不用给像素，Changed 会说没变。max：反正要缩到这么大，能先缩就先缩。wait：没有新画面时最多等几毫秒。
+        /// mayRest：没变就不用给像素，Changed 会说没变。max：反正要缩到这么大，能先缩就先缩。
         /// </summary>
-        public bool Screen(Box box, bool mayRest = false, int max = 0, int wait = 0)
+        public bool Screen(Box box, bool mayRest = false, int max = 0)
         {
             still = false;
+            if (peek != null) peek.Close();  // 不看那个窗口了，黄框也该跟着没
             Box cover = Own.MustPaint;
-            Got got = desk == null ? Got.No : desk.Next(box, wait);
+            Got got = desk == null ? Got.No : desk.Next(box);
+            Cheap = got != Got.No;
 #if TESTS
             if (got != Got.No) Speed.Card++;
 #endif
@@ -270,15 +274,16 @@ namespace FoxranAssist
         }
 
         /// <summary>只要那个窗口自己的内容，被挡住也不会带进别的窗口。先问系统要现成的，没有就让窗口重画一份。</summary>
-        public bool Window(IntPtr window, int max = 0, int wait = 0)
+        public bool Window(IntPtr window, int max = 0)
         {
             Win.Edges outer;
-            still = false;
+            still = Cheap = false;
             if (!Win.IsWindow(window)) { if (peek != null) peek.Close(); throw new Wrong("窗口已经关了"); }
             if (peek != null && !Win.IsIconic(window))
             {
                 Box bounds = Win.Bounds(window);
-                Got got = peek.Next(window, bounds, wait);
+                Got got = peek.Next(window, bounds);
+                Cheap = got != Got.No;
                 if (got == Got.Same && !lastPart.Empty && lastRect.Same(bounds))
                 {
                     still = true;
