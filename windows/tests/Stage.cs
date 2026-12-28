@@ -241,9 +241,6 @@ namespace FoxranAssist
     /// <summary>真的把状态条开出来照相，再看它是不是真的不进画面。</summary>
     static class IslandShots
     {
-        [DllImport("user32.dll")]
-        static extern bool SystemParametersInfo(int what, int a, IntPtr value, int how);
-
         static int bad;
         static void Check(bool ok, string what) { if (!ok) bad++; Console.WriteLine((ok ? "ok   " : "FAIL ") + what); }
 
@@ -336,12 +333,10 @@ namespace FoxranAssist
                 island.Close();
                 Tests.Pump(150);
             }
-            // 打开系统的动画，看展开是不是慢慢变宽，完了要停在该停的宽度；再关掉，看是不是直接变
+            // 有动画时要慢慢变宽，停在该停的宽度；系统关了动画就直接变
             foreach (bool on in new[] { true, false })
             {
-                SystemParametersInfo(0x1043, 0, on ? new IntPtr(1) : IntPtr.Zero, 2);
-                Tests.Pump(500);
-                Check(System.Windows.SystemParameters.ClientAreaAnimation == on, on ? "系统动画打开了" : "系统动画关上了");
+                Island.Animate = on;
                 var island = new Island(Make("on", "", "正在找打印机设置", true));
                 island.Show();
                 Tests.Pump(3600);

@@ -21,7 +21,21 @@ namespace FoxranAssist
 #if TESTS
         /// <summary>给状态条自己照相时用。</summary>
         public static bool Visible_;
+        /// <summary>不看系统设置，直接指定要不要动画。</summary>
+        public static bool? Animate;
 #endif
+
+        /// <summary>系统设置里的动画开关。</summary>
+        static bool Moves
+        {
+            get
+            {
+#if TESTS
+                if (Animate.HasValue) return Animate.Value;
+#endif
+                return SystemParameters.ClientAreaAnimation;
+            }
+        }
 
         public readonly Live Live;
         readonly Border pill;
@@ -159,7 +173,7 @@ namespace FoxranAssist
         /// <summary>慢慢变过去；系统关了动画就直接变。</summary>
         static void Slide(FrameworkElement what, DependencyProperty property, double from, double to)
         {
-            if (!SystemParameters.ClientAreaAnimation || Math.Abs(from - to) < 0.5)
+            if (!Moves || Math.Abs(from - to) < 0.5)
             {
                 what.BeginAnimation(property, null);
                 what.SetValue(property, to);
@@ -246,7 +260,7 @@ namespace FoxranAssist
             var wait = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
             wait.Tick += delegate {
                 wait.Stop();
-                if (!SystemParameters.ClientAreaAnimation) { Close(); return; }
+                if (!Moves) { Close(); return; }
                 var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(250));
                 fade.Completed += delegate { Close(); };
                 BeginAnimation(OpacityProperty, fade);
