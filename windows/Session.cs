@@ -268,7 +268,8 @@ namespace FoxranAssist
             Live now = Live;
             if (now != null)
             {
-                if (id != now.Id && now.State == "offline") now.Stop("对方结束了操作");  // 断线的时候服务器那边已经不要了
+                // 连着的时候服务器不再提它，空的不代表结束；换了一场才收掉旧的
+                if (id.Length > 0 && id != now.Id) now.Stop("对方重新开了一场");
                 return;
             }
             if (id.Length == 0 || livesOver.Contains(id)) return;

@@ -121,7 +121,7 @@ namespace FoxranAssist
         readonly WinForms.Label light = new WinForms.Label { Left = 620, Top = 200, Width = 120, Height = 60, BackColor = Color.LightGray, Text = "没点" };
         readonly WinForms.Timer timer = new WinForms.Timer { Interval = 15 };
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
-        int tick;
+        int tick, painted;
         bool moving;
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -164,6 +164,7 @@ namespace FoxranAssist
         {
             base.OnPaint(e);
             if (!moving) return;
+            painted++;
             // 每次都整个窗口重画：滚动的字加会动的色块，差不多是看网页、放视频那种忙
             using (var font = new Font("Segoe UI", 11))
                 for (int y = -(tick * 3 % 24); y < ClientSize.Height; y += 24)
@@ -181,6 +182,7 @@ namespace FoxranAssist
                 case "at": Location = new Point(int.Parse(part[1]), int.Parse(part[2])); break;
                 case "size": ClientSize = new Size(int.Parse(part[1]), int.Parse(part[2])); break;
                 case "text": Tell("text", "=" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(box.Text))); return;
+                case "painted": Tell("painted", painted.ToString()); return;
                 case "clear": box.Text = ""; break;
                 case "reset": light.BackColor = Color.LightGray; light.Text = "没点"; break;
                 case "badge": badge.Visible = part[1] == "on"; break;

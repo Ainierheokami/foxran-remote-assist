@@ -150,7 +150,7 @@ namespace FoxranAssist
                 if (over != 0) break;
                 if (tries++ >= Retries) { End("连接断了，实时操作停了", false); break; }
                 Show("offline");
-                try { await Task.Delay(tries * 1000, stop.Token).ConfigureAwait(false); }
+                try { await Task.Delay(new[] { 1000, 4000, 10000 }[tries - 1], stop.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { }
             }
             stopped.Set();
@@ -460,6 +460,9 @@ namespace FoxranAssist
                     continue;
                 }
                 bool seen = false;
+#if TESTS
+                double grabbing = clock.Elapsed.TotalMilliseconds;
+#endif
                 View want = first;
                 if (first != null || wanted.TryDequeue(out want))
                 {
@@ -495,6 +498,10 @@ namespace FoxranAssist
                 bool hasPointer = Win.GetCursorPos(out at);
                 bool changed = seen && (fresh || last == null || !eye.Rect.Same(last.Rect) || eye.Changed()), moved = hasPointer && (at.X != pointer.X || at.Y != pointer.Y);
                 long tick = Now;
+#if TESTS
+                grabbing = clock.Elapsed.TotalMilliseconds - grabbing;
+                double packing = clock.Elapsed.TotalMilliseconds;
+#endif
                 if (last != null && last.Lost != now.Lost) moved = true;  // 只是找到或找不到，也说一声
                 if (changed || (!fresh && (moved || tick - sentAt >= 1000)))
                 {
@@ -522,10 +529,13 @@ namespace FoxranAssist
                     }
                     history.Add(frame);
                     flow.Sent(frame);
-                    long packedAt = Now;
+#if TESTS
+                    packing = clock.Elapsed.TotalMilliseconds - packing;
+                    double waiting = clock.Elapsed.TotalMilliseconds;
+#endif
                     Queue(ws, packet, length, WebSocketMessageType.Binary).Wait();
 #if TESTS
-                    if (changed) Speed.Note(packedAt - tick, Now - packedAt, length);
+                    if (changed) Speed.Note(grabbing, packing, clock.Elapsed.TotalMilliseconds - waiting, length);
 #endif
                     last = frame;
                     pointer = at;
@@ -546,13 +556,14 @@ namespace FoxranAssist
     static class Speed
     {
         static int count;
-        static long grab, send, bytes;
-        public static void Note(long work, long wait, int size) { Interlocked.Increment(ref count); Interlocked.Add(ref grab, work); Interlocked.Add(ref send, wait); Interlocked.Add(ref bytes, size); }
+        static double grab, pack, send;
+        static long bytes;
+        public static void Note(double see, double work, double wait, int size) { count++; grab += see; pack += work; send += wait; bytes += size; }
         public static string Say()
         {
             int n = Math.Max(1, count);
-            string text = count + " 帧，每帧压缩 " + ((double)grab / n).ToString("0.0") + " ms，发送 " + ((double)send / n).ToString("0.0") + " ms，" + bytes / n / 1024 + " KB";
-            count = 0; grab = send = bytes = 0;
+            string text = count + " 帧，每帧抓屏和比较 " + (grab / n).ToString("0.0") + " ms，缩小和压缩 " + (pack / n).ToString("0.0") + " ms，发送 " + (send / n).ToString("0.0") + " ms，" + bytes / n / 1024 + " KB";
+            count = 0; grab = pack = send = 0; bytes = 0;
             return text;
         }
     }

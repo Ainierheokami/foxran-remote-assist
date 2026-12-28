@@ -677,16 +677,23 @@ async def live(out, shots):
             times = app.cpu_times()
             return times.user + times.system
 
+        async def painted():
+            since = len(target.lines)
+            await target.tell("painted")
+            return int((await target.wait("painted", since)).split()[-1])
+
         async def speed(what, seconds=10, **view):
             await assist.view(**view)
             await asyncio.sleep(1)
+            drawn = await painted()
             count, cpu, start = len(assist.frames), used(), time.monotonic()
             await asyncio.sleep(seconds)
+            drawn = (await painted() - drawn) / (time.monotonic() - start)
             spent, frames = time.monotonic() - start, assist.frames[count:]
             images = [one for one in frames if one["size"]]
             late = sorted(one["got"] - one["at"] for one in images)
             size = f"{images[0]['w']}×{images[0]['h']}" if images else "没有图"
-            print(f"测速 {what}：{len(images) / spent:.1f} 帧/秒，{size}，每帧 {sum(one['size'] for one in images) // max(1, len(images)) // 1024} KB，"
+            print(f"测速 {what}：{len(images) / spent:.1f} 帧/秒（窗口自己每秒画 {drawn:.0f} 次），{size}，每帧 {sum(one['size'] for one in images) // max(1, len(images)) // 1024} KB，"
                   f"从抓到收 中位 {late[len(late) // 2] if late else 0:.0f} ms、最慢一成 {late[len(late) * 9 // 10] if late else 0:.0f} ms，CPU {(used() - cpu) / spent * 100:.0f}%（一个核算 100%），全部帧 {len(frames)}", flush=True)
             return len(images) / spent
 
