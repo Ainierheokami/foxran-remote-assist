@@ -475,7 +475,7 @@ async def live(out, shots):
     other = None
     ready = (await target.wait("ready", seconds=20)).split()
     handle, (pad_x, pad_y, box_x, box_y, light_x, light_y, badge_x, badge_y) = ready[4], map(int, ready[5:13])
-    ui = await Window.open(out / "AssistTests.exe", "ui", out / "AssistTests.exe", f"run --server http://127.0.0.1:{PORT} --code K7M29QXE", "shown")
+    ui = await Window.open(out / "AssistTests.exe", "ui", out / "AssistTests.exe", f"run --server http://127.0.0.1:{PORT} --code K7M29QXE", "shown", env={**os.environ, "BLIND": "1"})
 
     async def tell(line):
         since = len(target.lines)
@@ -838,12 +838,12 @@ async def live(out, shots):
         why = await assist.heard("paused", 3)
         spent = time.monotonic() - since
         await assist.heard("paused", 7)
-        quiet_frames = len(assist.frames)
-        check(why["why"] == "secure" and spent < 4, f"一连上就锁屏：{spent:.1f} 秒就说在等，之后每 5 秒再说一次（锁着时来了 {quiet_frames} 帧）")
+        check(why["why"] == "secure" and spent < 4 and not assist.frames, f"一连上就锁屏：{spent:.1f} 秒就说在等，之后每 5 秒再说一次")
         await lock.wait("back True", seconds=15)
-        head = await assist.frame(quiet_frames, 8)
+        head = await assist.frame(0, 8)
+        await assist.heard("resumed", 2)
         now = next(one for one in (await listing(assist))["windows"] if one["id"] == handle)
-        check(any(one["t"] == "resumed" for one in assist.said) and head["rect"] == now["rect"], f"回来后接着看原来要的那个窗口 {head['rect']}")
+        check(head["rect"] == now["rect"], f"回来后接着看原来要的那个窗口 {head['rect']}")
         await assist.send("stop", reason="做完了")
         await asyncio.sleep(3)
         await ui.do("gone Foxran 远程协助状态条")

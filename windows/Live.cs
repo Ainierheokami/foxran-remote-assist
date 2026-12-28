@@ -36,6 +36,10 @@ namespace FoxranAssist
 
         public bool Grab(Eye eye)
         {
+#if TESTS
+            // 测试里的假锁屏只是换了个桌面，窗口还抓得到；这样装得和真锁屏一样
+            if (Environment.GetEnvironmentVariable("BLIND") == "1" && Win.SecureDesktop()) return false;
+#endif
             if (Window != IntPtr.Zero)
             {
                 bool ok = false;
