@@ -289,7 +289,7 @@ namespace FoxranAssist
             Box where = Own.Island;
             var middle = new Spot(where.X + where.W / 2, where.Y + where.H / 2);
             Check(Win.WindowFromPoint(middle) == new System.Windows.Interop.WindowInteropHelper(under).Handle, "状态条点得穿");
-            hiddenIsland.Dodge(middle);
+            hiddenIsland.Live.Dodge(middle);
             Tests.Pump(200);
             Check(!Own.Island.Has(middle) && !Own.Island.Empty, "会让开，挪到 " + Own.Island);
             Own.Place(where, false);  // 假装是排除不了的老系统

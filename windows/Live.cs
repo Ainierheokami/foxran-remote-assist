@@ -171,7 +171,7 @@ namespace FoxranAssist
                 }
                 flow.Clear();
                 socket = ws;
-                Say(new Dictionary<string, object> { { "t", "hello" }, { "token", token }, { "id", Id } });
+                Task ignored = Say(new Dictionary<string, object> { { "t", "hello" }, { "token", token }, { "id", Id } });
                 var part = new ArraySegment<byte>(new byte[16384]);
                 using (var whole = new MemoryStream())
                     while (over == 0)
@@ -350,9 +350,9 @@ namespace FoxranAssist
             Dictionary<string, object> ready = Desktop.List();
             ready["t"] = "ready";
             ready["control"] = control;
-            Say(ready);
-            if (Why.Length > 0) Say("paused", "why", Why);
-            if (badView.Length > 0) Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", badView } });
+            Task ignored = Say(ready);
+            if (Why.Length > 0) ignored = Say("paused", "why", Why);
+            if (badView.Length > 0) ignored = Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", badView } });
             new Thread(delegate() { Pump(ws, first); }) { IsBackground = true, Name = "画面" }.Start();
             Show("on");
         }
