@@ -665,7 +665,7 @@ namespace FoxranAssist
         {
             return OnScreen(() => Ask(delegate(Panel stack) {
                 FillAsk(stack, control ? "让对方操作你的电脑吗？" : "让对方实时看你的屏幕吗？", title, control ? "对方能看到你的屏幕，还能用你的鼠标和键盘" : "对方能一直看到你的屏幕，不能操作", "", "");
-                stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者点屏幕上方的「停止」，马上结束。先关掉有私人内容的窗口", 13, Of("#3F3F46"), false, 12));
+                stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者点屏幕上方的「停止」，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
             }, "拒绝", "同意", AskSeconds, stop, control ? new[] { Permits.Picture, Permits.Control } : new[] { Permits.Picture }, control ? "这次协助里，看屏幕和操作都不用再问我" : "这次协助里，看屏幕都不用再问我"));
         }
 

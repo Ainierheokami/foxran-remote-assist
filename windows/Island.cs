@@ -66,7 +66,7 @@ namespace FoxranAssist
             words.Children.Add(more);
             pause = Small("暂停", "Pill", delegate { Live.Pause(Live.Why != "button"); });
             stop = Small("停止", "PillStop", delegate { Live.Stop("对方停止了操控"); });
-            buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             buttons.Children.Add(pause);
             buttons.Children.Add(stop);
             inside = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 14, 0), HorizontalAlignment = HorizontalAlignment.Left };
@@ -89,7 +89,7 @@ namespace FoxranAssist
 
         Button Small(string text, string style, Action act)
         {
-            var button = new Button { Content = text, Style = (Style)Resources[style], Margin = new Thickness(0, 0, 6, 0) };
+            var button = new Button { Content = text, Style = (Style)Resources[style], Margin = new Thickness(6, 0, 0, 0) };
             button.Click += delegate { act(); };
             return button;
         }
@@ -133,8 +133,7 @@ namespace FoxranAssist
             more.Text = hint;
             dot.Fill = color;
             pause.Content = why == "button" ? "继续" : "暂停";
-            pause.Visibility = Live.Control || why == "button" ? Visibility.Visible : Visibility.Collapsed;
-            AutomationProperties.SetName(this, text + "，" + hint);
+            pause.Visibility = Live.State == "on" && (Live.Control || why == "button") ? Visibility.Visible : Visibility.Collapsed;
             Resize(NeedOpen(false));
         }
 

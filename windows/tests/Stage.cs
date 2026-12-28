@@ -36,7 +36,7 @@ namespace FoxranAssist
                 {
                     foreach (AutomationElement window in AutomationElement.RootElement.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ProcessIdProperty, id)))
                     {
-                        AutomationElement found = window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, name));
+                        AutomationElement found = window.FindFirst(TreeScope.Subtree, new PropertyCondition(AutomationElement.NameProperty, name));
                         if (found != null) return found;
                     }
                 }
