@@ -34,6 +34,9 @@ namespace FoxranAssist
         public Box Target { get { lock (gate) return target; } }
         public bool Lost { get { lock (gate) return lost; } set { lock (gate) lost = value; } }
 
+        /// <summary>画面正在动，而这一刻刚好还没有新的：最多等几毫秒，别空过一拍。屏幕多半 60 赫兹，一张 17 毫秒。</summary>
+        public static int Patience(bool moving, int fps) { return moving ? (int)Math.Min(20, 600.0 / fps) : 0; }
+
         /// <summary>wait：没有新画面时最多等几毫秒。</summary>
         public bool Grab(Eye eye, int wait = 0)
         {
@@ -529,9 +532,7 @@ namespace FoxranAssist
                 }
                 if (!seen)
                 {
-                    // 画面正在动，而这一刻刚好还没有新的：等一小会儿，别空过一拍
-                    int wait = moving && Now - due < 5 ? (int)Math.Min(12, 500.0 / now.Spec.Fps) : 0;
-                    try { seen = now.Grab(eye, wait); }
+                    try { seen = now.Grab(eye, Viewer.Patience(moving, now.Spec.Fps)); }
                     catch (Wrong) { now.Lost = true; }  // 窗口关了、屏幕拔了，停在最后那张
                 }
                 if (last == null && !seen && Now - excusedAt >= 5000)
@@ -593,7 +594,7 @@ namespace FoxranAssist
                 }
                 // 两秒没动静就看得慢一点，省电；一有变化马上回到原来的速度
                 double gap = tick - busyAt > 2000 ? Math.Max(125, 1000.0 / now.Spec.Fps) : 1000.0 / now.Spec.Fps;
-                due = Math.Max(due + gap, Now);
+                due = Math.Max(due + gap, Now - gap / 2);  // 慢了一点，下一拍赶上；慢多了就算了
                 if (wanted.IsEmpty && due - Now > 1) beat.Wait(due - Now, stopped);
             }
         }

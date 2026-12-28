@@ -65,7 +65,7 @@ python windows\tests\loop.py 输出目录 --desktop   # 另外真的截屏、点
 输出目录\AssistTests.exe speed 结果.txt          # 测速，约一分钟，只抓屏、缩小、压缩，不动鼠标键盘；会开一个全屏的会动的窗口，测完自己关
 ```
 
-后两条会占用鼠标键盘，只在没人用的机器上跑；GitHub Actions 每次都会跑，图片在构建结果里。
+`--desktop` 和 `card` 会占用鼠标键盘，只在没人用的机器上跑；GitHub Actions 每次都会跑，图片在构建结果里。
 
 ## 发布
 

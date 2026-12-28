@@ -22,6 +22,7 @@ namespace FoxranAssist
             var info = new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "target " + name) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8 };
             process = Process.Start(info);
             Window = new IntPtr(Convert.ToInt64(Wait("ready")[4].Substring(2), 16));
+            Tell("", 0);  // 系统会在第一行前面塞一个看不见的记号，先用空行把它带走
         }
 
         string[] Wait(string what)
@@ -207,6 +208,7 @@ namespace FoxranAssist
             say("会动的全屏窗口，缩到长边 1280，JPEG 质量 60。时间是中位 / 最慢一成，单位毫秒；CPU 按一个核算 100%");
             using (var actor = new Actor("测速"))
             {
+                actor.Tell("top on", 0);
                 actor.Tell("movie on", 1000);
                 foreach (int fps in new[] { 15, 30 })
                     foreach (bool whole in new[] { true, false })
@@ -249,7 +251,7 @@ namespace FoxranAssist
                         grabs.Clear(); packs.Clear();
                         bytes = none = 0;
                     }
-                    moving = viewer.Grab(eye, moving ? (int)Math.Min(12, 500.0 / view.Fps) : 0) && eye.Changed();
+                    moving = viewer.Grab(eye, Viewer.Patience(moving, view.Fps)) && eye.Changed();
                     double grabbed = clock.Elapsed.TotalMilliseconds;
                     if (moving)
                     {
@@ -260,7 +262,7 @@ namespace FoxranAssist
                         packs.Add(clock.Elapsed.TotalMilliseconds - grabbed);
                     }
                     else none++;
-                    due = Math.Max(due + 1000.0 / view.Fps, clock.Elapsed.TotalMilliseconds);
+                    due = Math.Max(due + 1000.0 / view.Fps, clock.Elapsed.TotalMilliseconds - 500.0 / view.Fps);
                     double left = due - clock.Elapsed.TotalMilliseconds;
                     if (left > 1) beat.Wait(left, never);
                 }
