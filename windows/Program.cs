@@ -6,8 +6,8 @@ using System.Windows;
 [assembly: AssemblyTitle("Foxran 远程协助")]
 [assembly: AssemblyProduct("Foxran 远程协助")]
 [assembly: AssemblyDescription("让别人在你同意后帮你检查电脑")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
 namespace FoxranAssist

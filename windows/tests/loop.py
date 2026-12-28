@@ -109,9 +109,9 @@ async def window(out, how):
     """真的窗口，开在看不见的桌面上。step：输错码、输对码、逐件选；all：带着配对码打开，全部允许。"""
     program = out / f"Foxran-Assist@http+127.0.0.1+{PORT}.exe"
     shutil.copy(out / "FoxranAssist.exe", program)
-    assist, code = await asyncio.to_thread(store.create, "测试", "小林", "edit", 10, f"test-window-{how}")
-    if how == "all":
-        broker.set_auto(assist["id"], ["folder", "screenshot", "run"])  # 协助人先勾好三项，第四项由对方自己勾
+    # all：协助人先勾好三项，第四项由对方自己勾
+    suggested = ["folder", "screenshot", "run"] if how == "all" else []
+    assist, code = await asyncio.to_thread(store.create, "测试", "小林", "edit", 10, f"test-window-{how}", suggested)
     client = await asyncio.create_subprocess_exec(str(out / "AssistTests.exe"), "ui", str(program), code, how, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     reading = asyncio.create_task(client.communicate())
     while not reading.done() and not broker.online(store.get(assist["id"])):
@@ -169,6 +169,8 @@ async def main(out):
     finally:
         server.should_exit = True
         await serving
+    devices = store.list_devices()
+    check(len(devices) == 1 and devices[0]["assists"] == 4, "四次都认出是同一台电脑")
     print("全部通过" if not bad else f"{len(bad)} 项没过")
 
 

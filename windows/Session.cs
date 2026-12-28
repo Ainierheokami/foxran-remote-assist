@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -62,6 +63,35 @@ namespace FoxranAssist
         }
     }
 
+    /// <summary>让服务器认出是同一台电脑：随机生成的编号，和硬件无关。删掉文件就当新电脑。</summary>
+    static class DeviceId
+    {
+        static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FoxranAssist", "id.txt");
+
+        /// <summary>每台服务器拿到的都不一样，几家对不到一起。存不下来就不带，不影响协助。</summary>
+        public static string For(Uri server)
+        {
+            string id = "";
+            try
+            {
+                if (File.Exists(FilePath)) id = File.ReadAllText(FilePath).Trim();
+                if (!Regex.IsMatch(id, "^[0-9a-f]{64}$"))
+                {
+                    var random = new byte[32];
+                    using (var source = RandomNumberGenerator.Create()) source.GetBytes(random);
+                    id = Hex(random);
+                    Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                    File.WriteAllText(FilePath, id);
+                }
+            }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+            using (SHA256 hash = SHA256.Create()) return Hex(hash.ComputeHash(Encoding.UTF8.GetBytes(id + "|" + server.Authority.ToLowerInvariant())));
+        }
+
+        static string Hex(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant(); }
+    }
+
     /// <summary>要客户点头的事。返回 false 或 null 就是不同意。</summary>
     public interface IConsent
     {
@@ -72,7 +102,7 @@ namespace FoxranAssist
 
     public class Session
     {
-        public const string Version = "1.1";
+        public const string Version = "1.2";
         /// <summary>客户可以说「不用再问我」的几种事。</summary>
         public const string Folders = "folder", Shots = "screenshot", Commands = "run", Files = "write_file";
         const int MaxText = 200000, MaxFile = 4000000;
@@ -177,7 +207,7 @@ namespace FoxranAssist
 
         public async Task Join(string code, string agreedScope)
         {
-            Dictionary<string, object> data = await Post("join", new { code = code, info = Queries.Info() }, stop.Token).ConfigureAwait(false);
+            Dictionary<string, object> data = await Post("join", new { code = code, info = Queries.Info(), device = DeviceId.For(Server) }, stop.Token).ConfigureAwait(false);
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Convert.ToString(data["token"]));
             // 以客户看着同意的那份权限为准，服务器后来说什么都不算
             Scope = agreedScope == "edit" && Convert.ToString(data["scope"]) == "edit" ? "edit" : "view";

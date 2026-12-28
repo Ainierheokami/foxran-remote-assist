@@ -177,6 +177,8 @@ namespace FoxranAssist
                 Check(refused, "路径 " + wrong);
             }
             Check(Session.Inside(@"C:\a\b", @"C:\A") && !Session.Inside(@"C:\ab", @"C:\a") && !Session.Inside(@"C:\", @"C:\a"), "文件夹包含");
+            string one = DeviceId.For(new Uri("https://a.example")), two = DeviceId.For(new Uri("https://b.example"));
+            Check(one.Length == 64 && one == DeviceId.For(new Uri("https://A.example/")) && one != two, "电脑编号：同一台服务器不变，不同服务器不一样");
             BitmapSource real = Screen.Capture();  // 只看抓不抓得到，不保存
             Check(real.PixelWidth >= SystemParameters.PrimaryScreenWidth && real.PixelHeight > 0, "抓屏");
             Check(Shell.Quote("a\"b\\") == "\"a\\\"b\\\\\"", "引号");

@@ -151,6 +151,12 @@ namespace FoxranAssist
         [DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
+        [DllImport("kernel32.dll")]
+        static extern uint SetThreadExecutionState(uint flags);
+
+        /// <summary>协助时别自动睡眠，睡了就断线。屏幕照常可以关，结束就恢复。</summary>
+        static void StayAwake(bool on) { SetThreadExecutionState(on ? 0x80000001u : 0x80000000u); }
+
         void RoundCorners()
         {
             int round = 2;
@@ -314,7 +320,7 @@ namespace FoxranAssist
             stack.Children.Add(Say("勾上的直接允许，没勾的每次先问你", 14, null, true));
             stack.Children.Add(Choices(offer.Scope, chosen, picked => chosen = picked));
             stack.Children.Add(AdminRow(code));
-            string note = "对方还能查系统信息和日志。由 AI 助手协助操作，所有操作都会留下记录" + (session.Server.Scheme == "http" ? "。这个地址没有加密，只在自己的局域网里用" : "");
+            string note = "对方还能查系统信息和日志。由 AI 助手协助操作，操作记录在对方服务器上留 30 天" + (session.Server.Scheme == "http" ? "。这个地址没有加密，只在自己的局域网里用" : "");
             stack.Children.Add(Say(note, 12, Gray, false, 12));
 
             Button yes = null;
@@ -445,6 +451,7 @@ namespace FoxranAssist
             body.Children.Add(list);
             Show(body, Push("断开连接", "Danger", delegate { Leave("你断开了连接"); }));
             clock.Start();
+            StayAwake(true);
             Refresh();
         }
 
@@ -703,6 +710,7 @@ namespace FoxranAssist
         public void ShowEnd(string reason)
         {
             clock.Stop();
+            StayAwake(false);
             Uncover();
             log = null; left = null;
             if (closing) return;
