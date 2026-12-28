@@ -124,6 +124,10 @@ namespace FoxranAssist
         int tick, painted;
         bool moving;
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
+        [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(int flags, bool inherit, uint access);
+        [DllImport("user32.dll")] static extern bool SwitchDesktop(IntPtr desktop);
+
         protected override bool ShowWithoutActivation { get { return true; } }
 
         static void Tell(string what, string more = "")
@@ -230,6 +234,12 @@ namespace FoxranAssist
                     break;
                 case "to": Inject.Send(Guard.Pretend, Inject.Move(new Spot(int.Parse(args[1]), int.Parse(args[2])))); Thread.Sleep(20); Inject.Send(Guard.Pretend, Inject.Move(new Spot(int.Parse(args[1]) + 6, int.Parse(args[2])))); break;
                 case "click": Inject.Send(Guard.Pretend, Inject.Button("left", true)); Thread.Sleep(40); Inject.Send(Guard.Pretend, Inject.Button("left", false)); break;
+                case "lock":
+                    // 换到另一个空桌面待几秒，和锁屏、管理员确认是一回事：普通桌面的程序看不到也碰不到
+                    IntPtr before = OpenInputDesktop(0, false, 0x10000000), other = CreateDesktop("FoxranAssistLock", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+                    if (!SwitchDesktop(other)) return 1;
+                    Thread.Sleep(int.Parse(args[1]) * 1000);
+                    return SwitchDesktop(before) ? 0 : 2;
                 case "stop":
                     foreach (bool down in new[] { true, false }) { foreach (int code in new[] { 0x11, 0x12, 0x7B }) Inject.Send(Guard.Pretend, Inject.Press(code, down)); Thread.Sleep(60); }
                     break;

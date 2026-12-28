@@ -1,6 +1,6 @@
 """开发时用：照 docs/protocol.md 做一台假服务器，让程序连上来，把每一种事都做一遍。
 
-先用 build.ps1 -Tests 编好，再（pip install aiohttp pillow psutil）
+先用 build.ps1 -Tests 编好，再 pip install --require-hashes -r windows/tests/requirements.txt
     python windows/tests/loop.py 编译输出目录             # 不碰桌面：窗口开在看不见的桌面上
     python windows/tests/loop.py 编译输出目录 --desktop   # 真的截屏、动鼠标、敲键盘，只在没人用的机器上跑
 """
@@ -293,8 +293,13 @@ async def edit(assist, work):
     check((await ask("list_dir", path=str(work / "secret")))["state"] == "done", "同意过的文件夹，里面的不再问")
     await ask("read_file", path=str(work / "link" / "a.txt"))
     (work.parent / "secret").mkdir()
-    check((await ask("read_file", path=str(work.parent / "secret" / "none.txt")))["state"] == "failed", "没有的文件")
+    check((await ask("read_file", path=str(work.parent / "secret" / "none.txt")))["state"] == "refused", "没有的文件：不同意就不告诉对方有没有")
     check((await ask("list_dir", path=str(work.parent / "secret")))["state"] == "refused", "没同意的文件夹看不了")
+    got = await ask("list_dir", path=str(work.parent / "secret"))
+    check(got["state"] == "refused" and "秒以后才能再问" in got["text"], f"连着拒绝两次，先不弹了：{got['text']}")
+    check((await ask("read_file", path=str(work / "none.txt")))["state"] == "failed", "同意过的文件夹里，没有就说没有")
+    got = await ask("write_file", "写到链接里", path=str(work / "link" / "b.txt"), content="y")
+    check(got["state"] == "done" and (work.parent / "outside" / "b.txt").read_text() == "y", "经过链接写文件")
     check((await ask("list_dir", path="\\\\127.0.0.1\\c$"))["state"] == "failed", "网络路径不碰")
     got = await ask("screenshot")
     check(got["state"] == "done" and len(base64.b64decode(got["image"])) > 1000, "截图（假图）")
@@ -310,6 +315,43 @@ async def edit(assist, work):
     check((await assist.heard("refused"))["text"] != "" and assist.ws is not None, "实时操控没同意，回 refused")
 
 
+async def tricky(assist, work):
+    """改文件设成了直接允许：平常的不问，会自动运行的位置照样单独问；服务器回得太大就不收。"""
+    check(assist.allow["control"] == "ask", "键盘鼠标写成直接允许也当每次问")
+    check((await assist.ask("write_file", "平常的", path=str(work / "plain.txt"), content="x"))["state"] == "done", "直接允许的不问")
+    boot = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup"
+    boot.mkdir(parents=True, exist_ok=True)
+    os.system(f'mklink /J "{work / "看着没事"}" "{boot}" >nul')
+    for where in (boot / "foxran-test.cmd", work / "看着没事" / "foxran-test.cmd"):
+        got = await assist.ask("write_file", "拒绝：放到开机启动", path=str(where), content="rem")
+        check(got["state"] == "refused" and not (boot / "foxran-test.cmd").exists(), f"启动文件夹要单独问 {where.name}")
+    os.rmdir(work / "看着没事")
+    job = asyncio.create_task(assist.ask("write_file", "太大的", path=str(work / "huge.txt"), content="x" * 5_000_000))
+    await asyncio.sleep(2)
+    assist.ops.clear()
+    check(not job.done() and not (work / "huge.txt").exists(), "回得太大的不收")
+    job.cancel()
+    check((await assist.ask("query", name="disks"))["state"] == "done", "之后照常")
+
+
+async def sudden(out):
+    """程序被强行结束，命令和它开的程序也要跟着没。"""
+    assist = assists["KILL2345"] = Assist("KILL2345")
+    client = await Program.open(out / "AssistTests.exe", "loop", f"http://127.0.0.1:{PORT}", assist.code, env={**os.environ, "PERMITS": "run=always"})
+    try:
+        while assist.state != "connected":
+            await asyncio.sleep(0.05)
+        got = await assist.ask("run", "留个后台程序", command="(Start-Process ping -ArgumentList '-n 90 127.0.0.1' -WindowStyle Hidden -PassThru).Id", timeout=20)
+        left = psutil.Process(int(got["text"]))
+        running = left.is_running()
+        client.process.kill()
+        await asyncio.sleep(1)
+        check(running and not left.is_running(), "程序被强行结束，留在后台的也一起结束")
+    finally:
+        assist.state = "over"
+        await client.close()
+
+
 async def closed(assist, work):
     # 默认权限里命令、改文件、键鼠都是不许：服务器硬要做，程序自己挡住，连问都不问
     for kind, args in (("run", {"command": "Set-Content hacked.txt x", "timeout": 10}), ("write_file", {"path": str(work / "hacked.txt"), "content": "x"}), ("screenshot", {}), ("windows", {}), ("list_dir", {"path": str(work)})):
@@ -323,10 +365,19 @@ async def closed(assist, work):
 
 # ---- 二、真的窗口，开在看不见的桌面上 ----
 
+PLANTED = "version dwmapi dxgi d3d11 dcomp shcore uxtheme cryptsp cryptbase profapi wtsapi32 winmm gdiplus propsys secur32 sspicli dwrite d3d9 windowscodecs uiautomationcore iphlpapi dnsapi winhttp rasapi32 userenv dpapi rsaenh bcrypt ntmarta oleacc msctfui textshaping vcruntime140_clr0400 ucrtbase_clr0400 msvcp140_clr0400 wldp amsi powrprof umpdc netapi32 schannel ncrypt".split()
+
 
 async def window(out, work):
-    program = out / f"Foxran-Assist@http+127.0.0.1+{PORT}.exe"
+    # 装成“下载”文件夹：旁边放一堆和系统同名的 DLL，看程序会不会用上
+    folder = work.parent / "下载"
+    folder.mkdir()
+    program = folder / f"Foxran-Assist@http+127.0.0.1+{PORT}.exe"
     shutil.copy(out / "FoxranAssist.exe", program)
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    planted = [name for name in PLANTED if (system / (name + ".dll")).exists()]
+    for name in planted:
+        shutil.copy(system / (name + ".dll"), folder)
     assist = assists["K7M29QXD"] = Assist("K7M29QXD")
     ui = await Window.open(out / "AssistTests.exe", "ui", program, "", "hidden")
     hidden = work / "窗口写的.txt"
@@ -336,7 +387,8 @@ async def window(out, work):
         return asyncio.create_task(assist.ask(kind, title, **args))
 
     try:
-        await ui.wait("ok", seconds=20)
+        app = psutil.Process(int((await ui.wait("ok", seconds=20)).split()[1]))
+        await ui.do("find 陌生来电，或者自称客服、公安让你打开的，请关掉")
         await ui.do("code AAAA-AAAA")
         await ui.do("click 连接")
         await ui.do("find 配对码不对或已过期，请重新索取")
@@ -345,6 +397,8 @@ async def window(out, work):
         await ui.do("find 允许远程协助这台电脑？")
         for name in ("看文件：每次问我", "看屏幕：每次问我", "运行命令：不允许", "修改文件：不允许", "键盘鼠标：不允许"):
             await ui.do("picked " + name)
+        await ui.do("gone 键盘鼠标：直接允许")
+        await ui.do("find 对方自己填的，没有核实")
         await ui.do("pick 看文件：直接允许")
         await ui.do("click 同意并连接")
         await ui.do("find 更改权限")
@@ -360,8 +414,8 @@ async def window(out, work):
         await asyncio.sleep(0.7)
         check(assist.allow["run"] == "ask", "改了权限马上告诉服务器，不等长轮询")
         job = later("第一件")
-        await ui.do("find 要第一件吗？")
-        await ui.do("click 查看具体命令")
+        await ui.do("find 对方说要做：第一件")
+        await ui.do("find 命令能对这台电脑做任何事，看不懂就拒绝")
         await ui.do("tick 这次协助里，运行命令都不用再问我")
         await ui.do("click 同意")
         check((await job)["text"] == "hi" and (await later("第二件"))["state"] == "done", "勾了不再问，第二条命令直接跑")
@@ -373,16 +427,23 @@ async def window(out, work):
         await ui.do("pick 修改文件：每次问我")
         await ui.do("click 确定")
         job = later("第三件", "write_file")
-        await ui.do("find 要第三件吗？")
+        await ui.do("find 对方说要做：第三件")
         await ui.do("click 拒绝")
         check((await job)["state"] == "refused" and not hidden.exists(), "写文件点了拒绝")
         job = later("第四件")
-        await ui.do("find 要第四件吗？")
+        await ui.do("find 对方说要做：第四件")
         await ui.do("click 拒绝")
         check((await job)["state"] == "refused", "改回每次都问")
+        job = later("第五件")
+        await ui.do("find 对方说要做：第五件")
+        await ui.do("click 拒绝")
+        await job
+        check("秒以后才能再问" in (await later("第六件"))["text"], "连着拒绝两次就不再弹")
         await ui.do("click 断开连接")
         await ui.do("find 协助已结束")
         check(assist.left, "服务器知道对方断开了")
+        used = sorted({Path(one.path).name for one in app.memory_maps(grouped=True) if Path(one.path).parent.name == folder.name and one.path.lower().endswith(".dll")})
+        check(not used, f"旁边放了 {len(planted)} 个和系统同名的 DLL，用上了 {used}")
         await ui.do("click 关闭")
         await ui.do("exit")
     finally:
@@ -402,7 +463,7 @@ def pixel(head, x, y):
 
 
 async def poke(out, *args):
-    await (await asyncio.create_subprocess_exec(str(out / "AssistTests.exe"), "poke", *map(str, args))).wait()
+    return await (await asyncio.create_subprocess_exec(str(out / "AssistTests.exe"), "poke", *map(str, args))).wait()
 
 
 async def live(out, shots):
@@ -724,22 +785,61 @@ async def live(out, shots):
         # 第二场：在主窗口里收回权限；第三场：状态条上点停止
         assist.begin()
         await ui.do("find 让对方操作你的电脑吗？")
-        await ui.do("tick 这次协助里，看屏幕和操作都不用再问我")
+        await ui.do("gone 这次协助里，看屏幕都不用再问我")
         await ui.do("click 同意")
         await assist.heard("ready")
         head = await assist.frame(0)
         await ui.do("click 更改权限")
-        await ui.do("picked 键盘鼠标：直接允许")
+        await ui.do("gone 键盘鼠标：直接允许")
         await ui.do("pick 键盘鼠标：不允许")
         await ui.do("click 确定")
         got = await assist.act({"do": "move", "x": 5, "y": 5}, on=head)
         check(not got["ok"] and assist.ws is not None, f"收回键鼠权限，马上不能动，画面还在：{got['text']}")
-        await ui.do("click 停止")
-        check((await assist.heard("bye", 5))["text"] != "", "状态条上点停止")
-        await asyncio.sleep(1)
+        await ui.do("click 更改权限")
+        await ui.do("pick 键盘鼠标：每次问我")
+        await ui.do("click 确定")
+        assist.said.clear()
+        count, start = len(assist.frames), time.monotonic()
+        for _ in range(5):
+            await assist.send("start", id=assist.live, **assist.start)
+        await asyncio.sleep(2)
+        numbers = [one["n"] for one in assist.frames]
+        check(not any(one["t"] == "ready" for one in assist.said) and numbers == sorted(set(numbers)) and len(numbers) - count <= 15 * (time.monotonic() - start) + 2, "同一条连接里重复的 start 不理，画面也没有多开")
+        await ui.do("gone 让对方操作你的电脑吗？")
+        got = await assist.act({"do": "move", "x": 5, "y": 5}, on=head)
+        check(not got["ok"], "改回每次问我以后，没问过就还是不能动")
+        assist.ws._req.transport.abort()
+        await ui.do("find 让对方操作你的电脑吗？")
+        check(not any(one["t"] == "ready" for one in assist.said), "收回过的，重连后要重新问")
+        await ui.do("click 拒绝")
+        await assist.heard("refused", 5)
+        await asyncio.sleep(3)
+        await ui.do("click 更改权限")
+        await ui.do("pick 看屏幕：直接允许")
+        await ui.do("pick 键盘鼠标：不允许")
+        await ui.do("click 确定")
         assist.begin()
         got = await assist.heard("ready")
         check(got["control"] is False, "看屏幕直接允许、键鼠不允许：不问，只给看")
+        await ui.do("click 停止")
+        check((await assist.heard("bye", 5))["text"] != "", "状态条上点停止")
+        await asyncio.sleep(3)
+
+        # 一连上就锁着屏
+        locked = asyncio.create_task(poke(out, "lock", 9))
+        await asyncio.sleep(1)
+        since = time.monotonic()
+        assist.begin(view={"mode": "window", "window": handle})
+        await assist.heard("ready")
+        why = await assist.heard("paused", 3)
+        spent = time.monotonic() - since
+        await assist.heard("paused", 7)
+        quiet_frames = len(assist.frames)
+        check(why["why"] == "secure" and spent < 4, f"一连上就锁屏：{spent:.1f} 秒就说在等，之后每 5 秒再说一次（锁着时来了 {quiet_frames} 帧）")
+        check(await locked == 0, "锁屏的假桌面换好了")
+        head = await assist.frame(quiet_frames, 8)
+        now = next(one for one in (await listing(assist))["windows"] if one["id"] == handle)
+        check(any(one["t"] == "resumed" for one in assist.said) and head["rect"] == now["rect"], f"回来后接着看原来要的那个窗口 {head['rect']}")
         await assist.send("stop", reason="做完了")
         await asyncio.sleep(3)
         await ui.do("gone Foxran 远程协助状态条")
@@ -773,8 +873,12 @@ async def main(out, desktop):
         said = await plain(out, work, "run=ask,write_file=ask", edit)
         asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]
         print("\n".join(asked))
-        check(sum(item.startswith("folder:") for item in asked) == 3 and any(item.endswith("outside") for item in asked), "链接指到外面时按真正的位置重新问")
+        check(sum(item.startswith("folder:") for item in asked) == 4 and any(item.endswith("outside") for item in asked) and any("写到链接里" in item and str(Path("outside", "b.txt")) in item for item in asked), "链接指到外面时按真正的位置重新问")
         check("asked allow:拒绝这个" in said and "你已拒绝" in said, "记录里写了拒绝")
+        said = await plain(out, work, "run=ask,write_file=always,control=always", tricky)
+        asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]
+        check(len(asked) == 2 and all("开机" in item and "Startup" in item for item in asked), f"只有会自动运行的才问，写明真正的位置和后果 {asked}")
+        await sudden(out)
         said = await plain(out, work, "folder=never,screenshot=never", closed)
         check("asked " not in said, "不允许的连问都不问")
         await window(out, work)
@@ -782,7 +886,7 @@ async def main(out, desktop):
             shots = Path("shots").resolve()
             shots.mkdir(exist_ok=True)
             try:
-                await asyncio.wait_for(live(out, shots), 420)
+                await asyncio.wait_for(live(out, shots), 480)
             except Exception as error:  # 后面的做不下去了，前面的结果还要看
                 traceback.print_exc()
                 check(False, f"实时操控没走完：{type(error).__name__} {error}")

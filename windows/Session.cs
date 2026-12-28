@@ -2,26 +2,23 @@
 // 用系统自带的编译器编，语法只能到 C# 5。
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using Microsoft.Win32.SafeHandles;
 
 namespace FoxranAssist
 {
     public class Op
     {
         public string Id, Kind, Title, Reason, Impact, Detail = "", Output = "", Status = "";
+        public string Place = "", Warning = "";  // 写文件：真正的位置；会自动运行之类的后果，有就一定要单独问
         public Dictionary<string, object> Args;
         public DateTime At = DateTime.Now;
         public bool Finished, Changed, Auto;  // Auto：客户把这项设成了直接允许
@@ -41,57 +38,6 @@ namespace FoxranAssist
         public ServerSaid(int code, string message) : base(message) { Code = code; }
     }
 
-    static class RealPath
-    {
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
-
-        public static string Of(string path)
-        {
-            // 不要任何读写权限，只问位置；BACKUP_SEMANTICS 才能打开文件夹
-            using (SafeFileHandle handle = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero))
-            {
-                if (handle.IsInvalid) throw new InvalidOperationException("打不开：" + new Win32Exception(Marshal.GetLastWin32Error()).Message);
-                var found = new StringBuilder(4096);
-                uint length = GetFinalPathNameByHandle(handle, found, (uint)found.Capacity, 0);
-                string real = found.ToString();
-                if (length == 0 || length >= found.Capacity || !Regex.IsMatch(real, @"^\\\\\?\\[A-Za-z]:\\")) throw new InvalidOperationException("不是这台电脑上的位置");
-                return real.Substring(4);
-            }
-        }
-    }
-
-    /// <summary>让服务器认出是同一台电脑：随机生成的编号，和硬件无关。删掉文件就当新电脑。</summary>
-    static class DeviceId
-    {
-        static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FoxranAssist", "id.txt");
-
-        /// <summary>每台服务器拿到的都不一样，几家对不到一起。存不下来就不带，不影响协助。</summary>
-        public static string For(Uri server)
-        {
-            string id = "";
-            try
-            {
-                if (File.Exists(FilePath)) id = File.ReadAllText(FilePath).Trim();
-                if (!Regex.IsMatch(id, "^[0-9a-f]{64}$"))
-                {
-                    var random = new byte[32];
-                    using (var source = RandomNumberGenerator.Create()) source.GetBytes(random);
-                    id = Hex(random);
-                    Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                    File.WriteAllText(FilePath, id);
-                }
-            }
-            catch (IOException) { return ""; }
-            catch (UnauthorizedAccessException) { return ""; }
-            using (SHA256 hash = SHA256.Create()) return Hex(hash.ComputeHash(Encoding.UTF8.GetBytes(id + "|" + server.Authority.ToLowerInvariant())));
-        }
-
-        static string Hex(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant(); }
-    }
-
     /// <summary>要客户点头的事。返回 false 或 null 就是不同意。</summary>
     public interface IConsent
     {
@@ -108,7 +54,7 @@ namespace FoxranAssist
     public class Session
     {
         public const string Version = "2.0";
-        const int MaxText = 200000, MaxFile = 4000000;
+        const int MaxText = 200000, MaxFile = 4000000, MaxReply = 4000000;
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 32000000 };
 
         readonly HttpClient http;
@@ -118,6 +64,9 @@ namespace FoxranAssist
         readonly List<string> have = new List<string>();
         readonly List<string> folders = new List<string>();
         readonly HashSet<string> livesOver = new HashSet<string>();  // 停掉的那一场，服务器再提也不连
+        readonly Cooling cooling = new Cooling();
+        readonly Bag bag = new Bag();
+        static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         CancellationTokenSource polling;
         string token = "";
         int ended;
@@ -138,7 +87,7 @@ namespace FoxranAssist
             this.consent = consent;
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
             ServicePointManager.DefaultConnectionLimit = 8;  // 默认一台服务器只许两条，长轮询会占住一条
-            http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { BaseAddress = server, Timeout = TimeSpan.FromSeconds(90) };
+            http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { BaseAddress = server, Timeout = TimeSpan.FromSeconds(90), MaxResponseContentBufferSize = MaxReply };
         }
 
         // ---- 权限（只能由客户在这边改，服务器改不了） ----
@@ -146,7 +95,9 @@ namespace FoxranAssist
         /// <summary>改了马上生效，也马上告诉服务器，不等这次长轮询结束。</summary>
         public void SetPermits(Dictionary<string, string> chosen)
         {
+            Dictionary<string, string> before = Permits.All();
             Permits.Take(chosen);
+            if (chosen.Keys.Any(kind => Permits[kind] != before[kind] && Permits[kind] != Permits.Never)) cooling.Clear();  // 自己放开了，就别再拦着问
             if (Permits[Permits.Folder] == Permits.Never) lock (folders) folders.Clear();
             Live now = Live;
             if (now != null) now.PermitsChanged();
@@ -204,7 +155,7 @@ namespace FoxranAssist
                 if (reply.IsSuccessStatusCode && data != null) return data;
                 object detail = null;
                 if (data != null) data.TryGetValue("detail", out detail);
-                throw new ServerSaid((int)reply.StatusCode, detail as string ?? "服务器没有正常回应（" + (int)reply.StatusCode + "）");
+                throw new ServerSaid((int)reply.StatusCode, detail is string ? Plain.Line((string)detail, 200, "…") : "服务器没有正常回应（" + (int)reply.StatusCode + "）");
             }
         }
 
@@ -213,7 +164,7 @@ namespace FoxranAssist
             Dictionary<string, object> data = await Post("look", new { code = code }, stop.Token).ConfigureAwait(false);
             object protocol;
             if (!data.TryGetValue("protocol", out protocol) || Convert.ToInt32(protocol) != 2) throw new ServerSaid(0, "服务器和这个程序的版本对不上，请协助人更新服务器，或者重新下载程序");
-            return new Offer { Operator = Convert.ToString(data["operator"]), Minutes = Convert.ToInt32(data["minutes"]) };
+            return new Offer { Operator = Plain.Line(Convert.ToString(data["operator"]), 40, "…"), Minutes = Convert.ToInt32(data["minutes"]) };
         }
 
         public async Task Join(string code)
@@ -275,13 +226,13 @@ namespace FoxranAssist
             if (id.Length == 0 || livesOver.Contains(id)) return;
             livesOver.Add(id);
             var op = new Op { Id = "", Kind = "live", Title = "实时操作", Reason = "", Impact = "" };
-            var live = new Live(Server, token, id, Permits, (title, control, cancel) => consent.AllowLive(title, control, cancel));
+            var live = new Live(Server, token, id, Permits, AskLive);
             live.Changed += delegate {
                 if (live.State == "on" && !op.Finished)
                 {
                     op.Title = live.Control ? "实时操作电脑" : "实时看屏幕";
                     op.Reason = live.Title;
-                    op.Changed = live.Control;
+                    op.Changed |= live.Control;
                 }
                 Changed();
             };
@@ -306,11 +257,13 @@ namespace FoxranAssist
             Changed();
         }
 
+        const string Cut = "……（太长，后面没显示）";
+
         void Take(Dictionary<string, object> data)
         {
             var op = new Op {
-                Id = Convert.ToString(data["id"]), Kind = Convert.ToString(data["kind"]), Title = Convert.ToString(data["title"]),
-                Reason = Convert.ToString(data["reason"]), Impact = Convert.ToString(data["impact"]), Args = data["args"] as Dictionary<string, object>
+                Id = Convert.ToString(data["id"]), Kind = Convert.ToString(data["kind"]), Title = Plain.Line(Convert.ToString(data["title"]), 60, Cut),
+                Reason = Plain.Line(Convert.ToString(data["reason"]), 200, Cut), Impact = Plain.Line(Convert.ToString(data["impact"]), 200, Cut), Args = data["args"] as Dictionary<string, object>
             };
             lock (have)
             {
@@ -335,6 +288,7 @@ namespace FoxranAssist
             Live now = Live;
             if (now != null) now.Stop("协助结束了");
             stop.Cancel();
+            bag.Dispose();  // 命令留在后台的程序也一起结束
             Ended(reason);
             return true;
         }
@@ -361,7 +315,7 @@ namespace FoxranAssist
                         state = "done";
                         op.Status = op.Kind == "run" || op.Kind == "write_file" || op.Kind == "screenshot" || op.Kind == "windows" || op.Kind == "request" ? (op.Auto ? "已自动允许" : "你已同意") : "完成";
                     }
-                    catch (Refused refused) { state = "refused"; text = refused.Message; op.Status = refused.Closed ? "你没有开放" : "你已拒绝"; }
+                    catch (Refused refused) { state = "refused"; text = refused.Message; op.Status = refused.Status; }
                     catch (OperationCanceledException) { op.Status = "已停止"; throw; }
                     catch (Exception error) { text = error.Message; op.Status = "没做成"; }
                     if (text.Length > MaxText) text = text.Substring(0, MaxText) + "\n（太长，后面的没有传）";
@@ -381,8 +335,8 @@ namespace FoxranAssist
 
         class Refused : Exception
         {
-            public readonly bool Closed;  // 权限本来就关着，没有问过
-            public Refused(string message, bool closed = false) : base(message) { Closed = closed; }
+            public readonly string Status;  // 记录里怎么写
+            public Refused(string message, string status = "你已拒绝") : base(message) { Status = status; }
         }
 
         /// <summary>只看不改的几种，标题由这边写：服务器说在“查系统信息”不等于真的在查系统信息。</summary>
@@ -396,7 +350,7 @@ namespace FoxranAssist
             else if (op.Kind == "request") op.Title = "请你放开几项权限";
             else if (op.Kind == "run") op.Detail = op.Arg("command");
             else if (op.Kind == "write_file") op.Detail = op.Arg("path") + "\n\n" + op.Arg("content");
-            op.Title = Regex.Replace(op.Title, @"\s+", " ").Trim();
+            op.Title = Plain.Line(op.Title, 80, "…");
         }
 
         async Task<object> Perform(Op op)
@@ -404,39 +358,48 @@ namespace FoxranAssist
             switch (op.Kind)
             {
                 case "query":
-                    return await Shell.Run(Queries.Script(op.Arg("name")), 50, stop.Token).ConfigureAwait(false);
+                    return await Shell.Run(Queries.Script(op.Arg("name")), 50, stop.Token, bag).ConfigureAwait(false);
                 case "list_dir":
                     return ListFolder(await Permitted(op, false).ConfigureAwait(false));
                 case "read_file":
                     return ReadText(await Permitted(op, true).ConfigureAwait(false));
                 case "screenshot":
                     op.Auto = Allowed(Permits.Picture);
-                    byte[] picture = await consent.Screenshot(op, View.Parse(op.Args, true), stop.Token).ConfigureAwait(false);
+                    View look = View.Parse(op.Args, true);
+                    byte[] picture = null;
+                    if (op.Auto) picture = await consent.Screenshot(op, look, stop.Token).ConfigureAwait(false);
+                    else await Asking("screenshot", async delegate { picture = await consent.Screenshot(op, look, stop.Token).ConfigureAwait(false); return picture != null; }).ConfigureAwait(false);
                     if (picture == null) throw new Refused("对方没有发送截图");
                     return picture;
                 case "windows":
                     op.Auto = Allowed(Permits.Picture);
-                    if (!op.Auto && !await consent.AllowList(op, stop.Token).ConfigureAwait(false)) throw new Refused("对方没有同意，或者 60 秒内没有选择");
+                    if (!op.Auto && !await Asking("windows", () => consent.AllowList(op, stop.Token)).ConfigureAwait(false)) throw new Refused("对方没有同意，或者 60 秒内没有选择");
                     return Pick.Write(Desktop.List());
                 case "request":
                     var asked = (Pick.Any(op.Args, "want") as object[] ?? new object[0]).Select(Convert.ToString).ToArray();
                     string[] want = Permits.Kinds.Where(asked.Contains).ToArray();
                     if (want.Length == 0) throw new InvalidOperationException("没有写要哪几项权限");
-                    Dictionary<string, string> given = await consent.Grant(op, want, stop.Token).ConfigureAwait(false);
-                    stop.Token.ThrowIfCancellationRequested();
+                    Dictionary<string, string> given = null;
+                    bool some = await Asking("request", async delegate {
+                        given = await consent.Grant(op, want, stop.Token).ConfigureAwait(false);
+                        return given != null && given.Values.Any(value => value != Permits.Never);
+                    }).ConfigureAwait(false);
                     if (given != null) SetPermits(given);
-                    if (given == null || given.Values.All(value => value == Permits.Never)) throw new Refused("对方没有放开这几项");
+                    if (!some) throw new Refused("对方没有放开这几项");
                     return Pick.Write(Permits.All());
                 case "run":
                     await MustAgree(op).ConfigureAwait(false);
                     op.Changed = true;
-                    return await Shell.Run(op.Arg("command"), Math.Max(1, Math.Min(600, Convert.ToInt32(op.Args["timeout"]))), stop.Token).ConfigureAwait(false);
+                    return await Shell.Run(op.Arg("command"), Math.Max(1, Math.Min(600, Convert.ToInt32(op.Args["timeout"]))), stop.Token, bag).ConfigureAwait(false);
                 case "write_file":
-                    string path = FullPath(op.Arg("path"));
-                    op.Detail = path + (File.Exists(path) ? "\n（会换掉原来的内容）" : "\n（新文件）") + "\n\n" + op.Arg("content");
+                    string path = RealPath.Likely(FullPath(op.Arg("path")));  // 显示和判断都按解开链接后的位置
+                    bool fresh = !File.Exists(path);
+                    op.Place = path + (fresh ? "（新文件）" : "（会换掉原来的内容）");
+                    op.Warning = AutoRun.Why(path);
+                    op.Detail = op.Place + "\n\n" + op.Arg("content");
                     await MustAgree(op).ConfigureAwait(false);
                     op.Changed = true;
-                    WriteText(path, op.Arg("content"));
+                    WriteText(path, op.Arg("content"), fresh);
                     return "写好了";
                 default:
                     throw new InvalidOperationException("这个版本的程序不会做这件事");
@@ -447,15 +410,34 @@ namespace FoxranAssist
         bool Allowed(string kind)
         {
             string value = Permits[kind];
-            if (value == Permits.Never) throw new Refused("对方没有开放这项权限", true);
+            if (value == Permits.Never) throw new Refused("对方没有开放这项权限", "你没有开放");
             return value == Permits.Always;
         }
 
         async Task MustAgree(Op op)
         {
-            op.Auto = Allowed(op.Kind);
-            if (!op.Auto && !await consent.Allow(op, stop.Token).ConfigureAwait(false)) throw new Refused("对方没有同意，或者 60 秒内没有选择");
+            op.Auto = Allowed(op.Kind) && op.Warning.Length == 0;
+            if (!op.Auto && !await Asking(op.Kind, () => consent.Allow(op, stop.Token)).ConfigureAwait(false)) throw new Refused("对方没有同意，或者 60 秒内没有选择");
             stop.Token.ThrowIfCancellationRequested();
+        }
+
+        /// <summary>弹窗问。同一类刚连着被拒过就不弹，直接当拒绝。</summary>
+        async Task<bool> Asking(string kind, Func<Task<bool>> ask)
+        {
+            int left = cooling.Left(kind, clock.ElapsedMilliseconds);
+            if (left > 0) throw new Refused("对方连着拒绝了几次，" + left + " 秒以后才能再问。先在聊天里说清楚", "刚拒绝过，没再问你");
+            bool yes = await ask().ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            cooling.Answer(kind, yes, clock.ElapsedMilliseconds);
+            return yes;
+        }
+
+        async Task<bool> AskLive(string title, bool control, CancellationToken cancel)
+        {
+            if (cooling.Left("live", clock.ElapsedMilliseconds) > 0) return false;
+            bool yes = await consent.AllowLive(title, control, cancel).ConfigureAwait(false);
+            if (!cancel.IsCancellationRequested) cooling.Answer("live", yes, clock.ElapsedMilliseconds);
+            return yes;
         }
 
         // ---- 文件 ----
@@ -474,14 +456,21 @@ namespace FoxranAssist
         async Task<string> Permitted(Op op, bool isFile)
         {
             bool free = Allowed(Permits.Folder);
-            // 用系统解析出来的真实位置：允许的文件夹里可能有通往别处的链接
-            string path = RealPath.Of(FullPath(op.Arg("path")));
+            // 用系统解析出来的真实位置：允许的文件夹里可能有通往别处的链接。
+            // 有没有、是文件还是文件夹，都等对方同意了再说，不然不用同意就能一个个试出来
+            string asked = FullPath(op.Arg("path")), shown = RealPath.Likely(asked);
+            op.Detail = shown;
+            string folder = isFile ? Path.GetDirectoryName(shown) ?? shown : shown;
+            bool known = free;
+            lock (folders) known |= folders.Any(allowed => Inside(folder, allowed));
+            if (!known)
+            {
+                if (!await Asking("folder", () => consent.AllowFolder(op, folder, stop.Token)).ConfigureAwait(false)) throw new Refused("对方不同意看这个文件夹");
+                lock (folders) folders.Add(folder);
+            }
+            string path = RealPath.Of(asked);
+            if (!string.Equals(path, shown, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("位置刚刚变了，再试一次");
             if (isFile == Directory.Exists(path)) throw new InvalidOperationException(isFile ? "这是个文件夹" : "这不是文件夹");
-            op.Detail = path;
-            string folder = isFile ? Path.GetDirectoryName(path) : path;
-            lock (folders) if (free || folders.Any(allowed => Inside(folder, allowed))) return path;
-            if (!await consent.AllowFolder(op, folder, stop.Token).ConfigureAwait(false)) throw new Refused("对方不同意看这个文件夹");
-            lock (folders) folders.Add(folder);
             return path;
         }
 
@@ -514,12 +503,15 @@ namespace FoxranAssist
             using (var reader = new StreamReader(new MemoryStream(raw), encoding, true)) return reader.ReadToEnd();
         }
 
-        static void WriteText(string path, string content)
+        static void WriteText(string path, string content, bool fresh)
         {
-            bool mark = false;
-            if (File.Exists(path))
-                using (FileStream old = File.OpenRead(path)) mark = old.ReadByte() == 0xEF && old.ReadByte() == 0xBB;
-            File.WriteAllText(path, content, new UTF8Encoding(mark));
+            if (Directory.Exists(path)) throw new InvalidOperationException("这是个文件夹");
+            using (FileStream file = RealPath.Write(path, fresh))
+            {
+                bool mark = file.ReadByte() == 0xEF && file.ReadByte() == 0xBB;  // 原来带记号的照样带
+                file.SetLength(0);
+                using (var writer = new StreamWriter(file, new UTF8Encoding(mark))) writer.Write(content);
+            }
         }
 
         // ---- 记录 ----
@@ -533,8 +525,8 @@ namespace FoxranAssist
                 foreach (Op op in Ops)
                 {
                     text.AppendLine("[" + op.At.ToString("HH:mm:ss") + "] " + op.Title + " —— " + op.Status);
-                    if (op.Reason.Length > 0) text.AppendLine("  原因：" + op.Reason);
-                    if (op.Impact.Length > 0) text.AppendLine("  影响：" + op.Impact);
+                    if (op.Reason.Length > 0) text.AppendLine("  对方说的原因：" + op.Reason);
+                    if (op.Impact.Length > 0) text.AppendLine("  对方说的影响：" + op.Impact);
                     if (op.Detail.Length > 0) text.AppendLine("  内容：").AppendLine(Indent(op.Detail));
                     if (op.Output.Length > 0) text.AppendLine("  结果：").AppendLine(Indent(op.Output));
                     text.AppendLine();
@@ -542,6 +534,6 @@ namespace FoxranAssist
             return text.ToString();
         }
 
-        static string Indent(string text) { return "    " + text.Replace("\r\n", "\n").TrimEnd().Replace("\n", "\r\n    "); }
+        static string Indent(string text) { return "    " + Plain.Show(text).TrimEnd().Replace("\n", "\r\n    "); }
     }
 }

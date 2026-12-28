@@ -18,7 +18,7 @@ namespace FoxranAssist
     {
         public readonly List<string> Asked = new List<string>();
         void Note(string what) { lock (Asked) Asked.Add(what); }
-        public Task<bool> Allow(Op op, CancellationToken stop) { Note("allow:" + op.Title); return Task.FromResult(!op.Title.Contains("拒绝")); }
+        public Task<bool> Allow(Op op, CancellationToken stop) { Note("allow:" + op.Title + (op.Place.Length > 0 ? " → " + op.Place : "") + (op.Warning.Length > 0 ? "，" + op.Warning : "")); return Task.FromResult(!op.Title.Contains("拒绝")); }
         public Task<bool> AllowFolder(Op op, string folder, CancellationToken stop) { Note("folder:" + folder); return Task.FromResult(!folder.EndsWith("secret")); }
         public Task<byte[]> Screenshot(Op op, View view, CancellationToken stop) { Note("shot:" + view.Mode); return Task.FromResult(Tests.Demo()); }
         public Task<bool> AllowList(Op op, CancellationToken stop) { Note("list"); return Task.FromResult(true); }
@@ -38,6 +38,7 @@ namespace FoxranAssist
         [STAThread]
         static int Main(string[] args)
         {
+            Neighbors.Shut();
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             switch (args[0])
             {
@@ -50,6 +51,7 @@ namespace FoxranAssist
             }
             Units();
             Wire();
+            Guards();
             Shots(args[1]);
             Console.WriteLine(bad == 0 ? "OK" : bad + " 项没过");
             return bad;
@@ -93,7 +95,7 @@ namespace FoxranAssist
             permits[Permits.Control] = "always";
             Check(permits.Together(Permits.Picture, Permits.Control) == "ask", "有一项要问就问");
             permits[Permits.Picture] = "always";
-            Check(permits.Together(Permits.Picture, Permits.Control) == "always" && permits.Copy()[Permits.Control] == "always", "都直接允许");
+            Check(permits.Together(Permits.Picture, Permits.Control) == "ask" && permits[Permits.Control] == "ask" && permits.Copy()[Permits.Picture] == "always", "键盘鼠标不能一直允许，写了 always 也当每次问");
             bool refused = false;
             try { permits[Permits.Run] = "yes"; } catch (ArgumentException) { refused = true; }
             Check(refused, "权限只有三种");
@@ -216,6 +218,100 @@ namespace FoxranAssist
             Check(Live.Clean(" 正在\n找  设置 ", 40) == "正在 找 设置" && Live.Clean(new string('长', 50), 40).Length == 40, "状态文字");
         }
 
+        /// <summary>防坏人的那些：文字、地址、写到哪里、歇多久、编号文件、命令收干净。</summary>
+        static void Guards()
+        {
+            // 文字
+            Check(Plain.Line("好\u202Egpj.exe\u200B\n\n第二行\t\u0007完", 60) == "好gpj.exe 第二行 完", "标题去掉换行、颠倒文字的字和看不见的字");
+            Check(Plain.Line(new string('长', 99), 10, "…") == new string('长', 10) + "…" && Plain.Line("abc🦊", 4) == "abc" && Plain.Line(null, 5) == "", "太长就截断，不切坏表情");
+            Check(Plain.Show("a\r\nb\tc\u202Ed\u0000") == "a\nb\tc‹U+202E›d‹U+0000›", "命令里看不见的字写出来");
+            Func<string, string> main = host => host.Substring(Plain.MainDomain(host));
+            Check(main("help.example.com") == "example.com" && main("microsoft.com.evil.example") == "evil.example" && main("a.b.com.cn") == "b.com.cn" && main("example.com") == "example.com" && main("192.168.1.5") == "192.168.1.5" && main("localhost") == "localhost", "突出主域名");
+
+            // 连着被拒就歇着
+            var cool = new Cooling();
+            cool.Answer("run", false, 0);
+            Check(cool.Left("run", 1) == 0, "拒一次还能问");
+            cool.Answer("run", false, 1000);
+            Check(cool.Left("run", 1000) == 60 && cool.Left("folder", 1000) == 0 && cool.Left("run", 61000) == 0, "拒两次歇一分钟，别的不受影响");
+            cool.Answer("run", false, 61000);
+            Check(cool.Left("run", 61000) == 300, "再拒歇五分钟");
+            cool.Answer("run", true, 400000);
+            cool.Answer("run", false, 400000);
+            Check(cool.Left("run", 400000) == 0, "同意过就从头算");
+
+            // 会自动运行的位置
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows), home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            foreach (string path in new[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "a.cmd"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), "a.vbs"),
+                @"C:\Users\别人\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\a.cmd", windows + @"\System32\Tasks\更新", (windows + @"\Tasks\a.job").ToUpperInvariant(), windows + @"\win.ini",
+                home + @"\Documents\WindowsPowerShell\profile.ps1", home + @"\Documents\PowerShell\Microsoft.PowerShell_profile.ps1", home + @"\Documents\WindowsPowerShell\Modules\a\a.psm1", home + @"\AppData\Roaming\Microsoft\Word\STARTUP\a.dotm" })
+                Check(AutoRun.Why(path).Length > 0, "会自动运行 " + path);
+            foreach (string path in new[] { home + @"\Documents\a.txt", home + @"\Desktop\Startup\a.cmd", @"C:\WindowsOld\a.txt", home + @"\Documents\WindowsPowerShell\a.ps1" }) Check(AutoRun.Why(path).Length == 0, "平常的位置 " + path);
+
+            string folder = Path.Combine(Path.GetTempPath(), "assist" + Guid.NewGuid().ToString("N"));
+            foreach (string name in new[] { "home", "home2", "home3", "old", "elsewhere", "app" }) Directory.CreateDirectory(Path.Combine(folder, name));
+            folder = RealPath.Of(folder);
+            Func<string, string> at = name => Path.Combine(folder, name);
+            try
+            {
+                // 编号
+                string known = new string('a', 64);
+                File.WriteAllText(at(@"old\id.txt"), known + "\r\n");
+                Check(DeviceId.Of(at("home"), at(@"old\id.txt")) == known && File.ReadAllText(at(@"home\FoxranAssist\id.txt")) == known, "旧编号沿用，搬到自己的文件夹");
+                File.WriteAllText(at(@"old\id.txt"), new string('b', 5000000));
+                Check(DeviceId.Of(at("home"), at(@"old\id.txt")) == known, "搬过以后不再看旧的");
+                string made = DeviceId.Of(at("home2"), at(@"old\id.txt"));
+                Check(made.Length == 64 && made != known && DeviceId.Of(at("home2"), "") == made, "旧文件太大就不读，另外生成");
+                Link("/J", at(@"home3\FoxranAssist"), at("elsewhere"));
+                Check(DeviceId.Of(at("home3"), "") == "" && Directory.GetFiles(at("elsewhere")).Length == 0, "文件夹被换成链接：不往那边写");
+                Directory.Delete(at(@"home3\FoxranAssist"));
+                Directory.CreateDirectory(at(@"home3\FoxranAssist"));
+                Link("", at(@"home3\FoxranAssist\id.txt"), at(@"elsewhere\id.txt"));
+                Check(DeviceId.Of(at("home3"), "").Length == 64 && !File.Exists(at(@"elsewhere\id.txt")), "文件被换成链接：删掉链接，写在自己这里");
+
+                // 写文件不跟着链接走
+                Link("", at("dangling.txt"), at(@"elsewhere\new.txt"));
+                Check(Refuses(() => RealPath.Write(at("dangling.txt"), true).Dispose()) && !File.Exists(at(@"elsewhere\new.txt")), "断掉的链接：不会在那边新建");
+                File.WriteAllText(at(@"elsewhere\real.txt"), "原来的");
+                Link("", at("swapped.txt"), at(@"elsewhere\real.txt"));
+                Check(Refuses(() => RealPath.Write(at("swapped.txt"), false).Dispose()) && File.ReadAllText(at(@"elsewhere\real.txt")) == "原来的", "同意以后才换成链接：不写");
+                Check(RealPath.Likely(at("swapped.txt")) == at(@"elsewhere\real.txt") && RealPath.Likely(at(@"没有\这个\a.txt")) == at(@"没有\这个\a.txt"), "真正的位置");
+
+                // 旁边的可疑文件
+                string program = at(@"app\FoxranAssist.exe");
+                File.WriteAllText(at(@"app\随便什么.dll"), "");
+                Check(Neighbors.Suspicious(program) == "", "不相干的 DLL 不管");
+                File.WriteAllText(at(@"app\VERSION.dll"), "");
+                Check(Neighbors.Suspicious(program).ToLowerInvariant() == "version.dll", "和系统同名的 DLL");
+                File.Delete(at(@"app\VERSION.dll"));
+                File.WriteAllText(program + ".config", "");
+                Check(Neighbors.Suspicious(program) == "FoxranAssist.exe.config", "冒出来的设置文件");
+
+                // 命令留在后台的程序，协助一结束就没了
+                var bag = new Bag();
+                string text = Shell.Run("(Start-Process ping -ArgumentList '-n 60 127.0.0.1' -WindowStyle Hidden -PassThru).Id", 30, CancellationToken.None, bag).Result;
+                using (var left = System.Diagnostics.Process.GetProcessById(int.Parse(text.Trim())))
+                {
+                    Check(!left.HasExited, "命令跑完，它开的程序还在");
+                    bag.Dispose();
+                    Check(left.WaitForExit(3000), "协助结束，它开的程序也结束");
+                }
+                bool refused = false;
+                try { Shell.Run("Set-Content '" + at("late.txt") + "' x", 30, CancellationToken.None, bag).Wait(); } catch (AggregateException) { refused = true; }
+                Check(refused && !File.Exists(at("late.txt")), "结束以后不能再开命令");
+            }
+            finally { Directory.Delete(at("home3"), true); try { Directory.Delete(folder, true); } catch (IOException) { } }
+        }
+
+        static bool Refuses(Action act) { try { act(); } catch (InvalidOperationException) { return true; } return false; }
+
+        static void Link(string kind, string from, string to)
+        {
+            var info = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink " + kind + " \"" + from + "\" \"" + to + "\"") { UseShellExecute = false, RedirectStandardOutput = true };
+            using (var made = System.Diagnostics.Process.Start(info)) { made.StandardOutput.ReadToEnd(); made.WaitForExit(); Check(made.ExitCode == 0, "建链接 " + from); }
+        }
+
         static Gray Noise(Random random, int w, int h)
         {
             var made = new Gray(w, h);
@@ -259,6 +355,9 @@ namespace FoxranAssist
             Snap(new MainWindow(null), folder, "1-code-no-server");
             window.ShowCode("配对码不对或已过期，请重新索取");
             Snap(window, folder, "1-code-error");
+            window.Preview(new Session(new Uri("https://microsoft.com.a-very-long-name-that-does-not-fit-on-one-line.support.example.com:8443"), window), new Offer { Operator = "微软官方技术支持中心客服", Minutes = 60 });
+            window.ShowOffer("K7M29QXD");
+            Snap(window, folder, "2-offer-long");
             window.Preview(session, new Offer { Operator = "小林", Minutes = 120 });
             window.ShowOffer("K7M29QXD");
             Snap(window, folder, "2-offer");
@@ -285,6 +384,25 @@ namespace FoxranAssist
                 Pump(300);
                 Check(one.IsCompleted && !one.Result, "结束时当拒绝");
             }
+            // 对面故意写很长、藏了字：按钮还在，没显示全的说出来
+            var nasty = new Op { Kind = "run", Title = "修电脑", Reason = string.Concat(Enumerable.Repeat("为了你的安全必须马上同意，", 60)), Impact = string.Concat(Enumerable.Repeat("没有影响。", 80)), Detail = "echo hi" + new string('\n', 40) + "del \u202E important " + new string('x', 30000) };
+            var risky = new Op { Kind = "write_file", Title = "放一个小工具", Reason = "方便你下次用", Impact = "", Place = @"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\tool.cmd（新文件）", Warning = AutoRun.Why(@"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\tool.cmd"), Args = new Dictionary<string, object> { { "content", "start notepad" } } };
+            foreach (Op op in new[] { nasty, risky })
+                using (var stop = new CancellationTokenSource())
+                {
+                    Task<bool> one = window.Allow(op, stop.Token);
+                    foreach (int tall in op == nasty ? new[] { 460, 700 } : new[] { 700 })
+                    {
+                        Snap(window, folder, op == nasty ? "4-ask-long" : "4-ask-startup", tall);
+                        foreach (string name in new[] { "拒绝", "同意" }) Check(Seen(window, name, tall), "按钮看得见 " + name + " " + tall);
+                    }
+                    string words = Words((DependencyObject)window.Content);
+                    if (op == nasty) Check(words.Contains("个字没显示") && words.Contains("‹U+202E›"), "没显示全的写明白");
+                    else Check(words.Contains("每次开机登录都会自动运行") && !words.Contains("不用再问我"), "写到启动文件夹：写明后果，不能勾以后不问");
+                    stop.Cancel();
+                    Pump(300);
+                    Check(one.IsCompleted && !one.Result, "结束时当拒绝");
+                }
             using (var stop = new CancellationTokenSource())
             {
                 Task<bool> one = window.AllowFolder(ask, @"C:\Windows\System32\spool\PRINTERS", stop.Token);
@@ -306,6 +424,7 @@ namespace FoxranAssist
                 {
                     Task<bool> one = window.AllowLive("帮你把打印机设成默认", control, stop.Token);
                     Snap(window, folder, control ? "7-live-control" : "7-live-look");
+                    Check(Words((DependencyObject)window.Content).Contains("不用再问我") != control, "键盘鼠标没有“以后都不用问”");
                     stop.Cancel();
                     Pump(300);
                     Check(one.IsCompleted && !one.Result, "实时操控结束时当拒绝");
@@ -333,6 +452,12 @@ namespace FoxranAssist
             Check(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0, "涂抹要画进像素里");
             window.ShowEnd("你断开了连接");
             Snap(window, folder, "6-end");
+            string end = Words((DependencyObject)window.Content);
+            Check(end.Contains("可能留下") && !end.Contains("无法再访问"), "跑过命令的，不说没事了");
+            lock (session.Ops) foreach (Op op in session.Ops) op.Changed = false;
+            window.ShowEnd("你断开了连接");
+            Snap(window, folder, "6-end-clean");
+            Check(!Words((DependencyObject)window.Content).Contains("可能留下"), "什么都没动过就不吓人");
         }
 
         public static void Pump(int milliseconds)
@@ -344,10 +469,32 @@ namespace FoxranAssist
             Dispatcher.PushFrame(frame);
         }
 
-        static void Snap(MainWindow window, string folder, string name)
+        static IEnumerable<DependencyObject> Inside(DependencyObject root)
+        {
+            yield return root;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) foreach (DependencyObject one in Inside(VisualTreeHelper.GetChild(root, i))) yield return one;
+        }
+
+        /// <summary>页面上所有的字。</summary>
+        static string Words(DependencyObject root)
+        {
+            return string.Join("\n", Inside(root).Select(one => one is System.Windows.Controls.TextBlock ? new System.Windows.Documents.TextRange(((System.Windows.Controls.TextBlock)one).ContentStart, ((System.Windows.Controls.TextBlock)one).ContentEnd).Text : one is System.Windows.Controls.TextBox ? ((System.Windows.Controls.TextBox)one).Text : ""));
+        }
+
+        /// <summary>那个按钮整个都在窗口里，也没有被上面的滚动区裁掉。</summary>
+        static bool Seen(MainWindow window, string name, int tall)
+        {
+            var root = (FrameworkElement)window.Content;
+            var button = Inside(root).OfType<System.Windows.Controls.Button>().Last(one => (one.Content as string) == name);
+            Rect at = button.TransformToAncestor(root).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
+            for (DependencyObject up = button; up != null; up = VisualTreeHelper.GetParent(up)) if (up is System.Windows.Controls.ScrollViewer) return false;
+            return at.Height > 30 && at.Top >= 0 && at.Bottom <= tall && at.Right <= 420;
+        }
+
+        static void Snap(MainWindow window, string folder, string name, int tall = 700)
         {
             Pump(1100);
-            Draw((FrameworkElement)window.Content, window.Background, 420, 700, System.IO.Path.Combine(folder, name + ".png"));
+            Draw((FrameworkElement)window.Content, window.Background, 420, tall, System.IO.Path.Combine(folder, name + ".png"));
         }
 
         public static void Draw(FrameworkElement content, Brush back, int w, int h, string file)

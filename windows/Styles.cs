@@ -18,7 +18,6 @@ namespace FoxranAssist
             + Of("Dark", "#18181B", "White", "#18181B") + Of("Light", "White", "#18181B", "#D4D4D8") + Of("Danger", "#EF4444", "White", "#EF4444")
             + Of("Plain", "Transparent", "#18181B", "Transparent")
             + Of("Small", "White", "#18181B", "#D4D4D8", "<Setter Property='Height' Value='34'/><Setter Property='FontSize' Value='13'/><Setter Property='Padding' Value='12,0'/>")
-            + Of("Fold", "#FAFAFA", "#18181B", "#E4E4E7", "<Setter Property='Height' Value='42'/><Setter Property='FontWeight' Value='Normal'/><Setter Property='Padding' Value='12,0'/><Setter Property='HorizontalContentAlignment' Value='Stretch'/>")
             + Of("Row", "Transparent", "#18181B", "Transparent", "<Setter Property='FontWeight' Value='Normal'/><Setter Property='HorizontalContentAlignment' Value='Stretch'/>")
             + Of("Link", "Transparent", "#18181B", "Transparent", "<Setter Property='Height' Value='Auto'/><Setter Property='FontSize' Value='12'/><Setter Property='FontWeight' Value='Normal'/><Setter Property='Padding' Value='8,0'/>")
             + "<Style x:Key='Field' TargetType='TextBox'><Setter Property='Height' Value='38'/><Setter Property='Padding' Value='8,0'/><Setter Property='VerticalContentAlignment' Value='Center'/><Setter Property='BorderBrush' Value='#D4D4D8'/><Setter Property='FontSize' Value='14'/></Style>"

@@ -14,7 +14,7 @@ namespace FoxranAssist
     {
         const int Keep = 200000;
 
-        public static async Task<string> Run(string command, int seconds, CancellationToken stop)
+        public static async Task<string> Run(string command, int seconds, CancellationToken stop, Bag bag)
         {
             string script = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;$OutputEncoding=[Console]::OutputEncoding;" + command;
             var info = new ProcessStartInfo {
@@ -36,6 +36,7 @@ namespace FoxranAssist
                 process.ErrorDataReceived += take;
                 process.Exited += delegate { exited.TrySetResult(true); };
                 process.Start();
+                bag.Take(process);
                 process.StandardInput.Close();
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
@@ -56,6 +57,7 @@ namespace FoxranAssist
         {
             try
             {
+                if (process.HasExited) return;
                 var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "taskkill.exe"), "/T /F /PID " + process.Id) { UseShellExecute = false, CreateNoWindow = true };
                 using (Process kill = Process.Start(info)) kill.WaitForExit(5000);
                 if (!process.HasExited) process.Kill();

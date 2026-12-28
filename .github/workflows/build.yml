@@ -6,20 +6,72 @@ on:
   pull_request:
 permissions:
   contents: read
+# 编译只做一次，编完马上记下校验值；测试和发布用的都是那一个文件，各自再核对一遍。
+# 用到的 action 一律钉到提交号，后面写着是哪一版。
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    outputs:
+      sha256: ${{ steps.sum.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v4
-      - name: 编译并测试
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: 编译
         shell: pwsh
         run: |
-          mkdir out, shots | Out-Null
+          mkdir out | Out-Null
           powershell -NoProfile -ExecutionPolicy Bypass -File windows/build.ps1 -Out out -Tests
           if ($LASTEXITCODE) { exit 1 }
+      - name: 算校验值
+        id: sum
+        shell: pwsh
+        run: |
+          $sum = (Get-FileHash out/FoxranAssist.exe).Hash.ToLower()
+          "$sum  FoxranAssist.exe" | Tee-Object out/FoxranAssist.exe.sha256
+          "sha256=$sum" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: FoxranAssist
+          if-no-files-found: error
+          path: |
+            out/FoxranAssist.exe
+            out/FoxranAssist.exe.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tests
+          if-no-files-found: error
+          path: out/AssistTests.exe
+  test:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      SUM: ${{ needs.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: out
+          merge-multiple: true
+      - name: 核对要测的就是编出来的那个
+        shell: pwsh
+        run: |
+          if ($env:SUM.Length -ne 64 -or (Get-FileHash out/FoxranAssist.exe).Hash.ToLower() -ne $env:SUM) { throw '校验值对不上' }
+          $loose = Select-String -Path .github/workflows/*.yml -Pattern '^\s*- uses:' | Where-Object Line -notmatch '@[0-9a-f]{40}( |$)'
+          if ($loose) { $loose; throw '有 action 没钉到提交号' }
+          mkdir shots -Force | Out-Null
+      - name: 小测试和每一页的图
+        shell: pwsh
+        run: |
           ./out/AssistTests.exe shots shots
           if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
       - name: 真桌面上走一遍
         shell: pwsh
         run: |
@@ -27,37 +79,35 @@ jobs:
           Start-Sleep 2
           ./out/AssistTests.exe island shots
           $island = $LASTEXITCODE
-          pip install --quiet aiohttp==3.12.15 pillow==11.3.0 psutil==7.0.0
+          python -m pip install --quiet --require-hashes --only-binary :all: -r windows/tests/requirements.txt
+          if ($LASTEXITCODE) { exit 1 }
           python windows/tests/loop.py out --desktop
           if ($LASTEXITCODE -or $island) { exit 1 }
-      - name: 算校验值
-        shell: pwsh
-        run: |
-          (Get-FileHash out/FoxranAssist.exe).Hash.ToLower() + "  FoxranAssist.exe" | Tee-Object out/FoxranAssist.exe.sha256
-      - uses: actions/upload-artifact@v4
+          if ((Get-FileHash out/FoxranAssist.exe).Hash.ToLower() -ne $env:SUM) { throw '测完文件变了' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: FoxranAssist
-          path: |
-            out/FoxranAssist.exe
-            out/FoxranAssist.exe.sha256
-            shots
+          name: shots
+          path: shots
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: FoxranAssist
           path: files
-      - name: 发布
+      - name: 核对校验值，发布
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SUM: ${{ needs.build.outputs.sha256 }}
         run: |
           cd files
-          exe=$(find . -name FoxranAssist.exe) sum=$(find . -name FoxranAssist.exe.sha256)
-          gh release create "$GITHUB_REF_NAME" "$exe" "$sum" --verify-tag --title "$GITHUB_REF_NAME" --notes "SHA256：\`$(cut -d' ' -f1 "$sum")\`"
+          test "${#SUM}" = 64
+          echo "$SUM  FoxranAssist.exe" | sha256sum -c -
+          sha256sum -c FoxranAssist.exe.sha256
+          gh release create "$GITHUB_REF_NAME" FoxranAssist.exe FoxranAssist.exe.sha256 --verify-tag --title "$GITHUB_REF_NAME" --notes "SHA256：\`$SUM\`"

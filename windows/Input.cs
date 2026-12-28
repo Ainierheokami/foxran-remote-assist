@@ -176,7 +176,7 @@ namespace FoxranAssist
             string no;
             lock (gate)
             {
-                no = over ? "已经停了" : blocked;
+                no = over ? "已经停了" : blocked.Length > 0 ? blocked : queue.Count >= 50 ? "排着的动作太多了" : "";
                 if (no.Length == 0) queue.Enqueue(act);
             }
             if (no.Length > 0) Done(act.Seq, false, 0, no); else bell.Set();

@@ -1,5 +1,7 @@
 using System;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Windows;
 
@@ -8,6 +10,7 @@ using System.Windows;
 [assembly: AssemblyDescription("让别人在你同意后帮你检查电脑")]
 [assembly: AssemblyVersion("2.0.0.0")]
 [assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]  // 旁边放着同名的 DLL 也不会用
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
 namespace FoxranAssist
@@ -16,6 +19,13 @@ namespace FoxranAssist
     {
         [STAThread]
         internal static void Main(string[] args)
+        {
+            Neighbors.Shut();  // 要在用到任何界面的东西之前
+            Start(args);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void Start(string[] args)
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             app.DispatcherUnhandledException += delegate(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) {

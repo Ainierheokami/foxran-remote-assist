@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.WebSockets;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -96,15 +95,17 @@ namespace FoxranAssist
         readonly History history = new History();
         readonly Flow flow = new Flow();
         readonly Pauses pauses = new Pauses();
-        readonly object sending = new object();
+        readonly object sending = new object(), allowing = new object();
+        readonly SemaphoreSlim beginning = new SemaphoreSlim(1, 1);
         static readonly Stopwatch clock = Stopwatch.StartNew();
 
         Task tail = Task.FromResult(true);  // 发送一个接一个，这是最后一个
         volatile ClientWebSocket socket;
+        ClientWebSocket begun;  // 这条连接已经说过 start 了
         volatile Viewer viewer;
         Hands hands;
         Guard guard;
-        int over, frames, views;
+        int over, frames, views, listing;
         bool agreed, agreedControl;
 
         public readonly string Id;
@@ -246,9 +247,13 @@ namespace FoxranAssist
                 switch (Pick.Text(data, "t"))
                 {
                     case "start":
+                        // 一条连接只认一次：重复说不会多开画面，也不能拿来绕过收回的权限
+                        if (begun == ws) break;
+                        begun = ws;
                         Task.Run(() => Begin(ws, data));
                         break;
                     case "view":
+                        if (wanted.Count >= 20) throw new Wrong("换得太快了");
                         wanted.Enqueue(View.Parse(Pick.Any(data, "view") as Dictionary<string, object>));
                         acked.Set();
                         break;
@@ -259,7 +264,8 @@ namespace FoxranAssist
                         if (hands != null) hands.Cancel("取消了");
                         break;
                     case "windows":
-                        if (agreed) Task.Run(delegate { Dictionary<string, object> list = Desktop.List(); list["t"] = "windows"; Say(list); });
+                        if (agreed && Interlocked.Exchange(ref listing, 1) == 0)
+                            Task.Run(delegate { try { Dictionary<string, object> list = Desktop.List(); list["t"] = "windows"; Say(list); } finally { listing = 0; } });
                         break;
                     case "status":
                         Status = Clean(Pick.Text(data, "text"), 40);
@@ -279,8 +285,7 @@ namespace FoxranAssist
 
         public static string Clean(string text, int most)
         {
-            text = Regex.Replace(text, @"\s+", " ").Trim();
-            return text.Length > most ? text.Substring(0, most) : text;
+            return Plain.Line(text, most);
         }
 
         void Do(Dictionary<string, object> data)
@@ -307,6 +312,15 @@ namespace FoxranAssist
         /// <summary>要开始了：先看权限，该问就问。重连后再来一次 start，同意过的不再问。</summary>
         async Task Begin(ClientWebSocket ws, Dictionary<string, object> data)
         {
+            // 问着的时候断线又连上，等前一个弹窗有了结果再说，不叠着弹
+            try { await beginning.WaitAsync(stop.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            try { if (socket == ws) await Start(ws, data).ConfigureAwait(false); }
+            finally { beginning.Release(); }
+        }
+
+        async Task Start(ClientWebSocket ws, Dictionary<string, object> data)
+        {
             bool control;
             View first = null;
             string badView = "";
@@ -330,8 +344,14 @@ namespace FoxranAssist
                     catch (OperationCanceledException) { }
                     if (!yes) { Refuse("对方没有同意，或者 60 秒内没有选择"); return; }
                 }
-                agreed = true;
-                agreedControl |= control;
+                lock (allowing)
+                {
+                    // 问的这会儿也可能刚好改了权限
+                    if (permits[Permits.Picture] != Permits.Never) agreed = true;
+                    control &= permits[Permits.Control] != Permits.Never;
+                    agreedControl |= control;
+                }
+                if (!agreed) { Refuse("对方没有开放看屏幕"); return; }
             }
             if (over != 0) return;
             if (guard == null)
@@ -343,7 +363,9 @@ namespace FoxranAssist
             // 分不清是不是对方在动，就不敢替他动
             if (control && !guard.Working) control = false;
             if (control && hands == null) hands = new Hands { Find = history.Find, Drift = Drift, Dodge = at => Dodge(at), Done = Finished };
-            Control = control;
+            lock (allowing) Control = control &= agreedControl;
+            pauses.Secure = Win.SecureDesktop();  // 一连上就锁着屏，马上告诉服务器
+            if (pauses.Secure) Why = "secure";
             if (control) { if (Why.Length > 0) hands.Block(Reason(Why)); else hands.Unblock(); }
             if (over != 0) { if (hands != null) hands.Dispose(); return; }  // 刚好这时候停了
             if (socket != ws) return;  // 问的这会儿断了，重连后会再来
@@ -368,8 +390,13 @@ namespace FoxranAssist
         {
             if (!agreed) return;
             if (permits[Permits.Picture] == Permits.Never) { Stop("对方收回了看屏幕的权限"); return; }
-            if (!Control || permits[Permits.Control] != Permits.Never) return;
-            Control = false;
+            if (permits[Permits.Control] != Permits.Never) return;
+            lock (allowing)
+            {
+                agreedControl = false;  // 以后改回“每次问我”，也要重新问
+                if (!Control) return;
+                Control = false;
+            }
             hands.Block("对方收回了键盘鼠标的权限");
             Changed();
         }
@@ -448,7 +475,7 @@ namespace FoxranAssist
             Frame last = null;
             Spot pointer = new Spot();
             bool fresh = true;  // 连上、换画面后的第一帧一定带图
-            long busyAt = Now, sentAt = 0;
+            long busyAt = Now, sentAt = 0, excusedAt = -10000;
             double due = Now;
             byte[] packet = new byte[300000];
             while (over == 0 && socket == ws && ws.State == WebSocketState.Open)
@@ -478,6 +505,7 @@ namespace FoxranAssist
                             stopped.WaitOne(350);
                         }
                         eye.Forget();
+                        if (starting && Why == "secure") { viewer = now = tried; continue; }  // 锁着屏，等回来了从要的那块开始
                         if (!tried.Grab(eye)) { if (starting) throw new Wrong(""); throw new Wrong("现在抓不到那块画面"); }
                         viewer = now = tried;
                         fresh = seen = true;
@@ -495,6 +523,13 @@ namespace FoxranAssist
                 if (!seen)
                     try { seen = now.Grab(eye); }
                     catch (Wrong) { now.Lost = true; }  // 窗口关了、屏幕拔了，停在最后那张
+                if (last == null && !seen && Now - excusedAt >= 5000)
+                {
+                    // 一张都还没发出去：隔几秒说一声还在等，不然服务器以为断了
+                    excusedAt = Now;
+                    Say("paused", "why", Why.Length > 0 ? Why : "secure");
+                }
+                else if (last == null && seen && excusedAt >= 0 && Why.Length == 0) Say("resumed");
                 Spot at;
                 bool hasPointer = Win.GetCursorPos(out at);
                 bool changed = seen && (fresh || last == null || !eye.Rect.Same(last.Rect) || eye.Changed()), moved = hasPointer && (at.X != pointer.X || at.Y != pointer.Y);
