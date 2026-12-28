@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 import psutil
@@ -219,8 +220,10 @@ class Program:
 
     async def close(self):
         if self.process.returncode is None:
+            for child in psutil.Process(self.process.pid).children(recursive=True):
+                child.kill()
             self.process.kill()
-        await self.process.wait()
+        await asyncio.wait_for(self.process.wait(), 10)
 
 
 class Window(Program):
@@ -415,10 +418,22 @@ async def live(out, shots):
         await target.tell(line)
         await target.wait("did", since)
 
-    async def text():
-        since = len(target.lines)
-        await target.tell("text")
-        return base64.b64decode((await target.wait("text", since)).split()[-1]).decode()
+    async def text(wanted):
+        """框里的字。刚打完窗口可能还没处理完，等它一下。"""
+        for _ in range(30):
+            since = len(target.lines)
+            await target.tell("text")
+            got = base64.b64decode((await target.wait("text", since)).split("=", 1)[1]).decode().replace("\r\n", "\n")
+            if got == wanted:
+                return True
+            await asyncio.sleep(0.1)
+        print("框里是", repr(got))
+        return False
+
+    async def quiet():
+        """等窗口把前面的事都说完，返回接下来从第几行看起。"""
+        await tell("nothing")
+        return len(target.lines)
 
     def inside(head, x, y):
         left, top, w, h = head["rect"]
@@ -443,13 +458,13 @@ async def live(out, shots):
         (shots / "live-screen.jpg").write_bytes(assist.last)
 
         # 点、移动
-        since = len(target.lines)
+        since = await quiet()
         got = await assist.act({"do": "click", **inside(head, pad_x + 100, pad_y + 80)}, on=head)
         down = await target.wait("down", since)
         check(got["ok"] and near(down, pad_x + 100, pad_y + 80, 2), f"点在该点的地方 {down}")
         await target.wait("up", since)
         moves = [one.split() for one in target.lines[since:] if one.startswith("move")]
-        since = len(target.lines)
+        since = await quiet()
         await assist.act({"do": "move", **inside(head, pad_x + 540, pad_y + 280), "ms": 1000}, on=head)
         moves = [one.split() for one in target.lines[since:] if one.startswith("move")]
         times = [float(one[1]) for one in moves]
@@ -459,28 +474,28 @@ async def live(out, shots):
         half = next(int(one[2]) for one in moves if float(one[1]) - times[0] >= 500)
         check(rate >= 60, f"移动时窗口每秒收到 {rate:.0f} 次，最长间隔 {max(gaps):.0f} ms（快到终点时每次不到一个像素的不会再报）")
         check(abs(last[0] - pad_x - 540) <= 2 and half - first[0] > (last[0] - first[0]) * 0.7, "先快后慢，停在该停的地方")
-        since = len(target.lines)
+        since = await quiet()
         await assist.act({"do": "click", **inside(head, pad_x + 200, pad_y + 80), "count": 2}, {"do": "click", "button": "right"}, on=head)
         await target.wait("double", since)
         check(any(one.startswith("down") and "Right" in one for one in target.lines[since:]), "双击、右键")
 
         # 拖、滚、打字、快捷键
-        since = len(target.lines)
+        since = await quiet()
         points = [(50, 50), (300, 60), (300, 250)]
         got = await assist.act({"do": "drag", "path": [list(inside(head, pad_x + x, pad_y + y).values()) for x, y in points], "ms": 600}, on=head)
         down, up = await target.wait("down", since), await target.wait("up", since)
         corner = min(abs(int(one.split()[2]) - pad_x - 300) + abs(int(one.split()[3]) - pad_y - 60) for one in target.lines[since:] if one.startswith("move"))
-        check(got["ok"] and near(down, pad_x + 50, pad_y + 50, 2) and near(up, pad_x + 300, pad_y + 250, 2) and corner < 25, f"沿路径拖动，拐角差 {corner} 像素")
-        since = len(target.lines)
+        check(got["ok"] and near(down, pad_x + 50, pad_y + 50, 2) and near(up, pad_x + 300, pad_y + 250, 2) and corner < 25, f"沿路径拖动，拐角差 {corner} 像素；{got} {down} | {up}，该在 {pad_x + 50},{pad_y + 50} → {pad_x + 300},{pad_y + 250}")
+        since = await quiet()
         await assist.act({"do": "scroll", **inside(head, pad_x + 100, pad_y + 100), "dy": -3}, on=head)
         await target.wait("wheel", since)
         await asyncio.sleep(0.2)
         check(sum(int(one.split()[-1]) for one in target.lines[since:] if one.startswith("wheel")) == -360, "往下滚 3 格")
         words = "你好，World!\n第二行 🦊 ok"
         got = await assist.act({"do": "click", **inside(head, box_x + 200, box_y + 60)}, {"do": "type", "text": words, "cps": 60}, on=head)
-        check(got["ok"] and (await text()).replace("\r\n", "\n") == words, f"打字 {await text()!r}")
+        check(got["ok"] and await text(words), f"打字 {words!r}")
         got = await assist.act({"do": "key", "keys": ["ctrl", "a"]}, {"do": "key", "keys": ["delete"]}, on=head)
-        check(got["ok"] and await text() == "", "Ctrl+A、Delete")
+        check(got["ok"] and await text(""), "Ctrl+A、Delete")
 
         # 等画面变
         await tell("reset")
@@ -509,7 +524,7 @@ async def live(out, shots):
         moved = await assist.frame(head["n"], like=lambda one: one["rect"] != head["rect"], image=False)
         dx, dy = moved["rect"][0] - head["rect"][0], moved["rect"][1] - head["rect"][1]
         check((dx, dy) == (120, 80), f"跟着窗口挪 {dx},{dy}")
-        since = len(target.lines)
+        since = await quiet()
         got = await assist.act({"do": "click", **inside(head, pad_x + 100, pad_y + 80)}, on=head)
         check(got["ok"] and near(await target.wait("down", since), pad_x + 100 + dx, pad_y + 80 + dy, 2), "按挪之前的画面点，跟着平移")
         other = await Program.open(out / "AssistTests.exe", "target", "另一个窗口")
@@ -525,7 +540,7 @@ async def live(out, shots):
         clean = pixel(head, round(spot["x"]), round(spot["y"]))
         check(red[0] > 200 and red[1] < 60 and min(clean) > 200, f"被红窗口盖住 {red}，单看这个窗口还是干净的 {clean}")
         got = await assist.act({"do": "type", "text": "x"}, on=head)
-        since = len(target.lines)
+        since = await quiet()
         got = await assist.act({"do": "click", **spot}, on=head)
         check(got["ok"] and near(await target.wait("down", since), pad_x + dx + 300, pad_y + dy + 150, 2), "被挡住的窗口先提到前面再点")
         await other.tell("top on")
@@ -547,7 +562,7 @@ async def live(out, shots):
         await tell("at 290 250")
         moved = await assist.frame(head["n"], image=False, like=lambda one: one["rect"][:2] == [badge_x + 90 - 40, badge_y + 70 - 40])
         check(not moved["lost"], "目标跟着走")
-        since = len(target.lines)
+        since = await quiet()
         got = await assist.act({"do": "click", **inside(head, badge_x + 70, badge_y + 30)}, on=head)
         check(got["ok"] and near(await target.wait("down", since), badge_x + 90 + 70, badge_y + 70 + 30, 2), "按老画面点目标，跟着平移")
         await tell("badge off")
@@ -560,7 +575,7 @@ async def live(out, shots):
         check(True, "回来了又能跟上")
 
         # 断线：松开按着的键，重连后帧号接着数，不再问，目标接着跟
-        since, before = len(target.lines), assist.frames[-1]["n"]
+        since, before = await quiet(), assist.frames[-1]["n"]
         got = await assist.act({"do": "move", **inside(moved, badge_x + 90 + 70, badge_y + 70 + 30)}, {"do": "down"}, on=moved)
         await target.wait("down", since)
         assist.said.clear()
@@ -586,7 +601,7 @@ async def live(out, shots):
         # 对方一动就停
         head = await assist.view(mode="screen")
         assist.said.clear()
-        since = len(target.lines)
+        since = await quiet()
         seq = await assist.act({"do": "drag", "path": [list(inside(head, pad_x + 50, pad_y + 50).values()), list(inside(head, pad_x + 500, pad_y + 250).values())], "ms": 5000}, on=head, wait=False)
         await target.wait("down", since)
         poked = time.monotonic()
@@ -604,7 +619,7 @@ async def live(out, shots):
         check((await assist.act({"do": "move", **inside(head, pad_x + 20, pad_y + 20)}, on=head))["ok"], "又能动了")
 
         # 取消、暂停按钮
-        since = len(target.lines)
+        since = await quiet()
         one = await assist.act({"do": "down"}, {"do": "wait", "ms": 5000}, on=head, wait=False)
         two = await assist.act({"do": "wait", "ms": 1}, on=head, wait=False)
         await target.wait("down", since)
@@ -689,7 +704,7 @@ async def live(out, shots):
 
         # 改权限马上生效；Ctrl+Alt+F12
         head = await assist.view(mode="screen")
-        since = len(target.lines)
+        since = await quiet()
         await assist.act({"do": "move", **inside(head, pad_x + 100, pad_y + 80)}, {"do": "down"}, on=head)
         await target.wait("down", since)
         await poke(out, "stop")
@@ -759,7 +774,11 @@ async def main(out, desktop):
         if desktop:
             shots = Path("shots").resolve()
             shots.mkdir(exist_ok=True)
-            await live(out, shots)
+            try:
+                await asyncio.wait_for(live(out, shots), 420)
+            except Exception as error:  # 后面的做不下去了，前面的结果还要看
+                traceback.print_exc()
+                check(False, f"实时操控没走完：{type(error).__name__} {error}")
     finally:
         await runner.cleanup()
         shutil.rmtree(base, ignore_errors=True)

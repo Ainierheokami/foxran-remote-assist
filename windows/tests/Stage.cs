@@ -148,7 +148,7 @@ namespace FoxranAssist
                 one.MouseUp += (sender, e) => Tell("up", e.Button.ToString());
                 one.MouseMove += (sender, e) => Tell("move");
                 one.MouseDoubleClick += (sender, e) => Tell("double", e.Button.ToString());
-                one.MouseWheel += (sender, e) => Tell("wheel", e.Delta.ToString());
+                one.MouseWheel += (sender, e) => { ((WinForms.HandledMouseEventArgs)e).Handled = true; Tell("wheel", e.Delta.ToString()); };  // 不往外层再传一遍
             }
             KeyPreview = true;
             KeyDown += (sender, e) => Tell("key", e.KeyData.ToString().Replace(" ", ""));
@@ -180,7 +180,7 @@ namespace FoxranAssist
             {
                 case "at": Location = new Point(int.Parse(part[1]), int.Parse(part[2])); break;
                 case "size": ClientSize = new Size(int.Parse(part[1]), int.Parse(part[2])); break;
-                case "text": Tell("text", Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(box.Text))); return;
+                case "text": Tell("text", "=" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(box.Text))); return;
                 case "clear": box.Text = ""; break;
                 case "reset": light.BackColor = Color.LightGray; light.Text = "没点"; break;
                 case "badge": badge.Visible = part[1] == "on"; break;
