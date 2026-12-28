@@ -442,8 +442,11 @@ async def window(out, work):
         await ui.do("click 断开连接")
         await ui.do("find 协助已结束")
         check(assist.left, "服务器知道对方断开了")
-        used = sorted({Path(one.path).name for one in app.memory_maps(grouped=True) if Path(one.path).parent.name == folder.name and one.path.lower().endswith(".dll")})
-        check(not used, f"旁边放了 {len(planted)} 个和系统同名的 DLL，用上了 {used}")
+        loaded = [Path(one.path) for one in app.memory_maps(grouped=True)]
+        used = sorted(one.name for one in loaded if one.parent.name == folder.name and one.suffix.lower() == ".dll")
+        real = {one.stem.lower() for one in loaded if one.parent.name.lower() == "system32"} & set(planted)
+        check(any(one.name == program.name for one in loaded) and len(real) > 10, f"程序用到了其中 {len(real)} 个 {sorted(real)}")
+        check(not used, f"旁边放了 {len(planted)} 个和系统同名的 DLL，用上了旁边的 {used}")
         await ui.do("click 关闭")
         await ui.do("exit")
     finally:

@@ -225,7 +225,9 @@ namespace FoxranAssist
             stopped.Set();
             Hands now = hands;
             if (now != null) now.Block("已经停了");
-            Task last = tell ? Say("bye", "text", reason) : Task.FromResult(true);
+            if (tell) Say("bye", "text", reason);
+            Task last;
+            lock (sending) last = tail;  // 排着的话（比如刚说的 refused）发完再关
             Show("over");
             Task.Run(async delegate {
                 await Task.WhenAny(last, Task.Delay(1500)).ConfigureAwait(false);

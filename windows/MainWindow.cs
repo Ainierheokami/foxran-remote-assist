@@ -46,7 +46,7 @@ namespace FoxranAssist
         {
             this.server = server;
             Title = "Foxran 远程协助";
-            Width = 420; Height = Math.Min(700, SystemParameters.WorkArea.Height);
+            Width = 420; Height = Math.Min(770, SystemParameters.WorkArea.Height);
             WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanMinimize; WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Paper; Foreground = Ink;
             FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI"); FontSize = 14;
@@ -363,6 +363,7 @@ namespace FoxranAssist
                 if (problem.Length > 0) { session = null; ShowCode(problem); }
                 else ShowWork();
             });
+            stack.Margin = new Thickness(0, 0, 4, 0);
             Show(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 12), Focusable = false }, Pair(Push("不同意", "Light", delegate { session = null; ShowCode(""); }), yes));
         }
 
@@ -684,10 +685,12 @@ namespace FoxranAssist
         {
             bool run = op.Kind == "run", must = op.Warning.Length > 0;
             return OnScreen(() => Ask(delegate(Panel stack) {
-                FillAsk(stack, run ? "允许运行这条命令吗？" : "允许修改这个文件吗？", run ? null : new[] { "文件：", Plain.Show(op.Place) }, new[] { "对方说要做：", op.Title }, new[] { "对方说的原因：", op.Reason }, new[] { "对方说的影响：", op.Impact });
+                // 真正要做的放前面，对方的说法放后面
+                FillAsk(stack, run ? "允许运行这条命令吗？" : "允许修改这个文件吗？", run ? null : new[] { "文件：", Plain.Show(op.Place) });
                 if (must) stack.Children.Add(Say("注意：" + op.Warning, 14, Red, true, 12));
                 if (run) stack.Children.Add(Say("命令能对这台电脑做任何事，看不懂就拒绝", 13, Amber, true, 12));
                 Code(stack, run ? op.Detail : op.Arg("content"), 130);
+                Lines(stack, new[] { "对方说要做：", op.Title }, new[] { "对方说的原因：", op.Reason }, new[] { "对方说的影响：", op.Impact });
             }, "拒绝", "同意", AskSeconds, stop, must ? null : new[] { op.Kind }, run ? "这次协助里，运行命令都不用再问我" : "这次协助里，改文件都不用再问我"));
         }
 
@@ -754,6 +757,11 @@ namespace FoxranAssist
         {
             stack.Children.Add(new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(18), Background = Of("#FFF1E0"), HorizontalAlignment = HorizontalAlignment.Left, Child = new TextBlock { Text = "!", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Amber, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } });
             stack.Children.Add(Say(title, 21, null, true, 14));
+            Lines(stack, lines);
+        }
+
+        static void Lines(Panel stack, params string[][] lines)
+        {
             foreach (string[] item in lines)
             {
                 if (item == null || item[1].Length == 0) continue;

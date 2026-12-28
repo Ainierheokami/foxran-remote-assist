@@ -391,7 +391,7 @@ namespace FoxranAssist
                 using (var stop = new CancellationTokenSource())
                 {
                     Task<bool> one = window.Allow(op, stop.Token);
-                    foreach (int tall in op == nasty ? new[] { 460, 700 } : new[] { 700 })
+                    foreach (int tall in op == nasty ? new[] { 460, 770 } : new[] { 770 })
                     {
                         Snap(window, folder, op == nasty ? "4-ask-long" : "4-ask-startup", tall);
                         foreach (string name in new[] { "拒绝", "同意" }) Check(Seen(window, name, tall), "按钮看得见 " + name + " " + tall);
@@ -491,7 +491,7 @@ namespace FoxranAssist
             return at.Height > 30 && at.Top >= 0 && at.Bottom <= tall && at.Right <= 420;
         }
 
-        static void Snap(MainWindow window, string folder, string name, int tall = 700)
+        static void Snap(MainWindow window, string folder, string name, int tall = 770)
         {
             Pump(1100);
             Draw((FrameworkElement)window.Content, window.Background, 420, tall, System.IO.Path.Combine(folder, name + ".png"));
