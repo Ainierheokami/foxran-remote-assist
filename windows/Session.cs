@@ -111,7 +111,7 @@ namespace FoxranAssist
                 if (ended != 0) bag.Dispose();
             }
             Live now = Live;
-            if (now != null) now.PermitsChanged(before[Permits.Picture] == Permits.Always && Permits[Permits.Picture] == Permits.Ask);
+            if (now != null) now.PermitsChanged(before[Permits.Picture] == Permits.Always && Permits[Permits.Picture] == Permits.Ask, before[Permits.Control] == Permits.Always && Permits[Permits.Control] == Permits.Ask);
             CancellationTokenSource waiting = polling;
             if (waiting != null) try { waiting.Cancel(); } catch (ObjectDisposedException) { }
             Changed();
@@ -319,7 +319,11 @@ namespace FoxranAssist
                 op.Status = live.Began ? "已结束" : "没有开始";
                 op.Output = live.Ending;
                 // 主人刚亲手停掉，不能因为设过「直接允许」就又自己开回来
-                if (live.ByOwner && ended == 0 && Permits[Permits.Picture] == Permits.Always) SetPermits(new Dictionary<string, string> { { Permits.Picture, Permits.Ask } });
+                if (live.ByOwner && ended == 0)
+                {
+                    string[] back = new[] { Permits.Picture, Permits.Control }.Where(kind => Permits[kind] == Permits.Always && (live.Control || kind == Permits.Picture)).ToArray();
+                    if (back.Length > 0) SetPermits(back.ToDictionary(kind => kind, kind => Permits.Ask));
+                }
                 lock (livesOver)
                 {
                     Live = null;

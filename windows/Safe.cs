@@ -218,6 +218,56 @@ namespace FoxranAssist
         static string Hex(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant(); }
     }
 
+    /// <summary>上次给这台服务器选的权限，下次连的时候先照着填好。只是填好，还是要点「同意」才算。</summary>
+    public static class LastTime
+    {
+        static string Home { get { return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); } }
+
+        static string FileFor(string home, Uri server)
+        {
+            using (SHA256 hash = SHA256.Create())
+                return Path.Combine(RealPath.Of(home), "FoxranAssist", "choices-" + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(server.Authority.ToLowerInvariant())), 0, 8).Replace("-", "").ToLowerInvariant() + ".txt");
+        }
+
+        /// <summary>填进 permits，填了返回 true。存的内容不对就不用。</summary>
+        public static bool Fill(Permits permits, Uri server, string home = null)
+        {
+            string text = "";
+            Try(delegate { text = RealPath.Small(FileFor(home ?? Home, server), 200).Trim(); });
+            var chosen = new Dictionary<string, string>();
+            foreach (string item in text.Split(','))
+            {
+                string[] pair = item.Split('=');
+                if (pair.Length != 2 || !Permits.Kinds.Contains(pair[0]) || (pair[1] != Permits.Ask && pair[1] != Permits.Always && pair[1] != Permits.Never)) return false;
+                chosen[pair[0]] = pair[1];
+            }
+            if (chosen.Count != Permits.Kinds.Length) return false;
+            permits.Take(chosen);
+            return true;
+        }
+
+        public static void Keep(Dictionary<string, string> chosen, Uri server, string home = null)
+        {
+            Try(delegate {
+                string file = FileFor(home ?? Home, server);
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.Delete(file);
+                byte[] text = Encoding.ASCII.GetBytes(string.Join(",", chosen.Select(item => item.Key + "=" + item.Value)));
+                using (FileStream to = RealPath.Write(file, true)) to.Write(text, 0, text.Length);
+            });
+        }
+
+        /// <summary>存不下、读不到都不影响协助。</summary>
+        static void Try(Action act)
+        {
+            try { act(); }
+            catch (InvalidOperationException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+        }
+    }
+
     /// <summary>写到这些地方，以后会自己运行。</summary>
     public static class AutoRun
     {

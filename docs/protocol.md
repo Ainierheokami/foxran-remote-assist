@@ -70,7 +70,7 @@
 ```
 
 - `always` 不用再问，`ask` 每次问，`never` 不许（服务器不必再交过来；真交来了客户端直接回 refused）。
-- `control` 只有 `ask` 和 `never`：允许了键鼠就等于把整台电脑交出去，每场实时操控都要重新问。服务器收到 `always` 按 `ask` 看。
+- `control` 和别的一样三种都有（3.0 及以前的程序不会给 `always`）。允许了键鼠就等于把整台电脑交出去，选的时候写明。
 - `folder` 看文件夹和文件，`screenshot` 单张截图和实时画面，`run` 命令，`write_file` 改文件，`control` 键盘鼠标。
 - `query` 类只读查询始终可以。
 - 同意页默认：folder、screenshot 是 ask，其余 never。
@@ -181,8 +181,8 @@
 - `until_change` 到时间还没变算 `ok: false`，后面的不做。拿来比的是它前一步动作开始之前的画面，免得点完马上变了反而等不到。
 - `ack` 表示这一帧和之前的都收到了。
 - 画面允许、`control` 是 never 时，`control: true` 的 start 不整场拒绝，回 `ready` 且 `control: false`，只给看。
-- 画面进行中对方改了 screenshot：改成 never 马上停；从 always 改成 ask，只看的那种也停（多半没问过就开了），再开会弹窗；能操作的那种开始前问过，接着用。停的时候都回 `bye`。
-- 对方自己停掉只看的一场（`bye`）以后，服务器不要自动再开。客户端也拦着：主人亲手停的，screenshot 从 always 退回 ask，马上告诉服务器，再开会弹窗。
+- 画面进行中对方改了 screenshot：改成 never 马上停；screenshot 或 control 从 always 改成 ask，没弹窗问过就开了的那一场也停，再开会弹窗；问过的接着用。停的时候都回 `bye`。
+- 对方自己停掉一场（`bye`）以后，服务器不要自动再开。客户端也拦着：主人亲手停的，screenshot（能操作的那种还有 control）从 always 退回 ask，马上告诉服务器，再开会弹窗。
 - 坐标要落在那一帧图里，出界回 `ok: false`。
 - 画面是 window 时，要打字、按键但最前面的不是那个程序，回 `ok: false`，提示先点一下；点击时窗口被挡住会先提到前面。
 - `dx` 正数往右。取消、暂停、出错都会松开 down 按住的；act 正常做完不松，down 可以跨 act。

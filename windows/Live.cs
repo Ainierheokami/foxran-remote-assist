@@ -135,6 +135,7 @@ namespace FoxranAssist
         Guard guard;
         int over, frames, views, listing;
         bool agreed, agreedControl;
+        bool asked;  // 这一场弹窗问过
 
         public readonly string Id;
         /// <summary>界面上要显示的。State：connecting、asking、on、offline、over。Why：对方在用、点了暂停、系统在问。</summary>
@@ -422,13 +423,15 @@ namespace FoxranAssist
                     catch (OperationCanceledException) { }
                     catch (Wrong cooled) { why = cooled.Message; }  // 刚连着拒绝过，没有再问
                     if (!yes) { Refuse(why); return; }
+                    asked = true;
                 }
                 lock (allowing)
                 {
                     // 问的这会儿也可能刚好改了权限
                     string picture = permits[Permits.Picture];
                     if (picture != Permits.Never && (verdict != Permits.Always || picture == Permits.Always)) agreed = true;
-                    control &= permits[Permits.Control] != Permits.Never;
+                    string touch = permits[Permits.Control];
+                    control &= touch != Permits.Never && (verdict != Permits.Always || touch == Permits.Always);
                     agreedControl |= control;
                 }
                 if (!agreed) { Refuse("对方没有开放看屏幕"); return; }
@@ -467,8 +470,8 @@ namespace FoxranAssist
             End(text, false);
         }
 
-        /// <summary>对方改了权限。收回去的马上生效；新放开的等下一场。askAgain：看屏幕从直接允许改成了每次问我。</summary>
-        public void PermitsChanged(bool askAgain)
+        /// <summary>对方改了权限。收回去的马上生效；新放开的等下一场。lookAgain、touchAgain：看屏幕、键盘鼠标从直接允许改成了每次问我。</summary>
+        public void PermitsChanged(bool lookAgain, bool touchAgain)
         {
             bool blind = permits[Permits.Picture] == Permits.Never, mayControl = permits[Permits.Control] != Permits.Never;
             if (!agreed)
@@ -477,8 +480,8 @@ namespace FoxranAssist
                 return;
             }
             if (blind) { Stop("对方收回了看屏幕的权限"); return; }
-            // 只看的这一场多半没问过就开了：停掉，对方再要就会弹窗。能操作的那种开始前一定问过，接着用
-            if (askAgain && !(agreedControl && mayControl)) { Stop("对方把看屏幕改成了每次都要问"); return; }
+            // 没问过就开了的这一场停掉，对方再要就会弹窗；问过的接着用
+            if (!asked && (lookAgain || (touchAgain && agreedControl))) { Stop("对方把权限改成了每次都要问"); return; }
             if (mayControl) return;
             lock (allowing)
             {

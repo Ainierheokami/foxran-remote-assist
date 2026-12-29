@@ -128,7 +128,6 @@ namespace FoxranAssist
             set
             {
                 if (!Kinds.Contains(kind) || (value != Ask && value != Always && value != Never)) throw new ArgumentException(kind + "=" + value);
-                if (kind == Control && value == Always) value = Ask;  // 能动键鼠就等于什么都能做，每一场都要问
                 lock (now) now[kind] = value;
             }
         }

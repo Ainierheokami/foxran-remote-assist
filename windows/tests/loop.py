@@ -7,6 +7,7 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -363,7 +364,7 @@ async def edit(assist, work):
 
 async def tricky(assist, work):
     """改文件设成了直接允许：平常的不问，会自动运行的位置照样单独问；服务器回得太大就不收。"""
-    check(assist.allow["control"] == "ask", "键盘鼠标写成直接允许也当每次问")
+    check(assist.allow["control"] == "always", "键盘鼠标也能直接允许")
     check((await assist.ask("write_file", "平常的", path=str(work / "plain.txt"), content="x"))["state"] == "done", "直接允许的不问")
     boot = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup"
     boot.mkdir(parents=True, exist_ok=True)
@@ -536,6 +537,12 @@ async def closed(assist, work):
 PLANTED = "version dwmapi dxgi d3d11 dcomp shcore uxtheme cryptsp cryptbase profapi wtsapi32 winmm gdiplus propsys secur32 sspicli dwrite d3d9 windowscodecs uiautomationcore iphlpapi dnsapi winhttp rasapi32 userenv dpapi rsaenh bcrypt ntmarta oleacc msctfui textshaping vcruntime140_clr0400 ucrtbase_clr0400 msvcp140_clr0400 wldp amsi powrprof umpdc netapi32 schannel ncrypt".split()
 
 
+def forget():
+    """删掉程序给测试服务器记下的权限选择，从默认的开始。"""
+    name = hashlib.sha256(f"127.0.0.1:{PORT}".encode()).hexdigest()[:16]
+    (Path(os.environ["LOCALAPPDATA"]) / "FoxranAssist" / f"choices-{name}.txt").unlink(missing_ok=True)
+
+
 async def watching(ui, assist):
     """只看的场次：按权限决定给不给，反复开关不打扰人，和要操作的那种接得上。看不见的桌面上画面不一定抓得到，这里不看图。"""
 
@@ -645,6 +652,16 @@ async def watching(ui, assist):
     await ui.do("find 对方没在看你的屏幕")
     await asyncio.sleep(2.5)
     await ui.do("gone " + bar)
+
+    # 键盘鼠标也能一直允许
+    await change("键盘鼠标：直接允许")
+    assist.begin()
+    check((await assist.heard("ready"))["control"] is True, "键盘鼠标设了直接允许，不问就能操作")
+    await ui.do("gone 让对方操作你的电脑吗？")
+    await ui.do("small x")
+    await assist.send("stop", reason="做完了")
+    await ui.do("find 对方没在看你的屏幕")
+    await asyncio.sleep(2.5)
     await change("看屏幕：每次问我", "键盘鼠标：不允许")
 
 
@@ -652,6 +669,7 @@ async def window(out, work):
     # 装成“下载”文件夹：旁边放一堆和系统同名的 DLL，看程序会不会用上
     folder = work.parent / "下载"
     folder.mkdir()
+    forget()
     program = folder / f"Foxran-Assist@http+127.0.0.1+{PORT}.exe"
     shutil.copy(out / "FoxranAssist.exe", program)
     system = Path(os.environ["SystemRoot"]) / "System32"
@@ -677,7 +695,13 @@ async def window(out, work):
         await ui.do("find 允许远程协助这台电脑？")
         for name in ("看文件：每次问我", "看屏幕：每次问我", "运行命令：不允许", "修改文件：不允许", "键盘鼠标：不允许"):
             await ui.do("picked " + name)
-        await ui.do("gone 键盘鼠标：直接允许")
+        await ui.do("click 全部直接允许")
+        for name in ("运行命令：直接允许", "键盘鼠标：直接允许"):
+            await ui.do("picked " + name)
+        await ui.do("click 全部每次问我")
+        await ui.do("picked 看文件：每次问我")
+        for name in ("运行命令：不允许", "修改文件：不允许", "键盘鼠标：不允许"):
+            await ui.do("pick " + name)
         await ui.do("find 对方自己填的，没有核实")
         await ui.do("pick 看文件：直接允许")
         await ui.do("click 同意并连接")
@@ -1122,12 +1146,11 @@ async def live(out, shots):
         # 第二场：在主窗口里收回权限；第三场：只看，主窗口里点停止共享
         assist.begin()
         await ui.do("find 让对方操作你的电脑吗？")
-        await ui.do("gone 这次协助里，看屏幕都不用再问我")
+        await ui.do("find 这次协助里，看屏幕和键盘鼠标都不用再问我")
         await ui.do("click 同意")
         await assist.heard("ready")
         head = await assist.frame(0)
         await ui.do("click 更改权限")
-        await ui.do("gone 键盘鼠标：直接允许")
         await ui.do("pick 键盘鼠标：不允许")
         await ui.do("click 确定")
         got = await assist.act({"do": "move", "x": 5, "y": 5}, on=head)
@@ -1232,6 +1255,7 @@ async def main(out, desktop):
                 traceback.print_exc()
                 check(False, f"实时操控没走完：{type(error).__name__} {error}")
     finally:
+        forget()
         await runner.cleanup()
         shutil.rmtree(base, ignore_errors=True)
     joined = [one for one in assists.values() if one.link]

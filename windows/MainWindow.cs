@@ -343,8 +343,9 @@ namespace FoxranAssist
             card.Padding = new Thickness(14, 0, 14, 0);
             card.Margin = new Thickness(0, 12, 0, 14);
             stack.Children.Add(card);
+            bool filled = LastTime.Fill(session.Permits, session.Server);
             Dictionary<string, string> chosen = session.Permits.All();
-            stack.Children.Add(Say("对方能做什么，由你来定", 14, null, true));
+            stack.Children.Add(Say("对方能做什么，由你来定" + (filled ? "（已照上次的选好）" : ""), 14, null, true));
             stack.Children.Add(Say(Whole, 12, Amber, false, 4));
             stack.Children.Add(Choices(Permits.Kinds, chosen));
             stack.Children.Add(AdminRow(code));
@@ -364,8 +365,9 @@ namespace FoxranAssist
                 catch (ServerSaid said) { problem = said.Message; }
                 catch (HttpRequestException) { problem = "连不上服务器，再试一次"; }
                 catch (OperationCanceledException) { problem = "服务器很久没有回应，再试一次"; }
-                if (problem.Length > 0) { session = null; ShowCode(problem); }
-                else ShowWork();
+                if (problem.Length > 0) { session = null; ShowCode(problem); return; }
+                LastTime.Keep(chosen, session.Server);
+                ShowWork();
             });
             stack.Margin = new Thickness(0, 0, 4, 0);
             Show(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 12), Focusable = false }, Pair(Push("不同意", "Light", delegate { session = null; ShowCode(""); }), yes));
@@ -382,6 +384,7 @@ namespace FoxranAssist
         UIElement Choices(string[] kinds, Dictionary<string, string> chosen)
         {
             var all = new StackPanel();
+            var picks = new List<RadioButton>();
             foreach (string each in kinds)
             {
                 string kind = each;
@@ -393,10 +396,10 @@ namespace FoxranAssist
                 foreach (string[] answer in Answers)
                 {
                     string value = answer[0];
-                    if (kind == Permits.Control && value == Permits.Always) continue;  // 每一场都要问
                     var one = new RadioButton { Style = (Style)Resources["Pick"], Content = answer[1], IsChecked = chosen[kind] == value };
                     AutomationProperties.SetName(one, Words[kind][0] + "：" + answer[1]);
                     one.Checked += delegate { chosen[kind] = value; };
+                    picks.Add(one);
                     bar.Children.Add(one);
                 }
                 var box = new Border { Background = Of("#F0F0F1"), CornerRadius = new CornerRadius(8), Padding = new Thickness(2), Child = bar, VerticalAlignment = VerticalAlignment.Center };
@@ -409,7 +412,20 @@ namespace FoxranAssist
             Border card = Card(all, 12);
             card.Padding = new Thickness(12, 0, 10, 0);
             card.Margin = new Thickness(0, 8, 0, 6);
-            return card;
+            if (kinds.Length < Permits.Kinds.Length) return card;
+            // 嫌一项项选麻烦的，一下全改
+            var quick = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+            foreach (string[] answer in Answers.Take(2))
+            {
+                string name = answer[1];
+                Button set = Push("全部" + name, "Link", delegate { foreach (RadioButton one in picks) if ((string)one.Content == name) one.IsChecked = true; });
+                set.Margin = new Thickness(14, 0, 0, 0);
+                quick.Children.Add(set);
+            }
+            var both = new StackPanel();
+            both.Children.Add(quick);
+            both.Children.Add(card);
+            return both;
         }
 
         UIElement AdminRow(string code)
@@ -575,7 +591,7 @@ namespace FoxranAssist
             stack.Children.Add(Say("对方能做什么？", 18, null, true));
             stack.Children.Add(Say("点确定后马上生效。" + Whole, 13, Gray, false, 6));
             stack.Children.Add(Choices(Permits.Kinds, chosen));
-            Button done = Push("确定", "Dark", delegate { session.SetPermits(chosen); Uncover(); });
+            Button done = Push("确定", "Dark", delegate { session.SetPermits(chosen); LastTime.Keep(chosen, session.Server); Uncover(); });
             done.Margin = new Thickness(0, 10, 0, 0);
             Cover(stack, done);
         }
@@ -757,7 +773,7 @@ namespace FoxranAssist
                 // 存不存是那边的事，这个程序管不到，不能替对方保证
                 if (!control) stack.Children.Add(Say("画面到了对方那边会不会被存下来，这个程序管不到", 13, Amber, false, 10));
                 stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者" + (control ? "点屏幕上方的「停止」" : "把鼠标移到屏幕上方的小条上点「停止」") + "，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
-            }, "拒绝", "同意", AskSeconds, stop, control ? null : new[] { Permits.Picture }, "这次协助里，看屏幕都不用再问我"));
+            }, "拒绝", "同意", AskSeconds, stop, control ? new[] { Permits.Picture, Permits.Control } : new[] { Permits.Picture }, control ? "这次协助里，看屏幕和键盘鼠标都不用再问我" : "这次协助里，看屏幕都不用再问我"));
         }
 
         public Task<Dictionary<string, string>> Grant(Op op, string[] want, CancellationToken stop)

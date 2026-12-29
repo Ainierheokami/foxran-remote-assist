@@ -99,7 +99,17 @@ namespace FoxranAssist
             permits[Permits.Control] = "always";
             Check(permits.Together(Permits.Picture, Permits.Control) == "ask", "有一项要问就问");
             permits[Permits.Picture] = "always";
-            Check(permits.Together(Permits.Picture, Permits.Control) == "ask" && permits[Permits.Control] == "ask" && permits.Copy()[Permits.Picture] == "always", "键盘鼠标不能一直允许，写了 always 也当每次问");
+            Check(permits.Together(Permits.Picture, Permits.Control) == "always" && permits.Copy()[Permits.Control] == "always", "都直接允许就不问");
+            string spot = Path.Combine(Path.GetTempPath(), "assist" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(spot);
+            Uri here = new Uri("https://help.example.com"), there = new Uri("https://other.example.com");
+            var later = new Permits();
+            Check(!LastTime.Fill(later, here, spot), "没存过的不填");
+            LastTime.Keep(permits.All(), here, spot);
+            Check(LastTime.Fill(later, here, spot) && later[Permits.Control] == "always" && later[Permits.Run] == "never" && !LastTime.Fill(new Permits(), there, spot), "记得上次给这台服务器选的，别的服务器不算");
+            foreach (string kept in Directory.GetFiles(Path.Combine(spot, "FoxranAssist"))) File.WriteAllText(kept, "run=always");
+            Check(!LastTime.Fill(new Permits(), here, spot), "存的内容不全就不用");
+            Directory.Delete(spot, true);
             bool refused = false;
             try { permits[Permits.Run] = "yes"; } catch (ArgumentException) { refused = true; }
             Check(refused, "权限只有三种");
@@ -502,7 +512,7 @@ namespace FoxranAssist
                     Task<bool> one = window.AllowLive("帮你把打印机设成默认", control, stop.Token);
                     Snap(window, folder, control ? "7-live-control" : "7-live-look");
                     string words = Words(Shown(window));
-                    Check(words.Contains("不用再问我") != control, "键盘鼠标没有“以后都不用问”");
+                    Check(words.Contains(control ? "看屏幕和键盘鼠标都不用再问我" : "看屏幕都不用再问我"), "能勾以后不问");
                     Check(control || (words.Contains("不能操作") && words.Contains("传到协助人的服务器") && words.Contains("管不到")), "只看的说清楚画面去哪、谁能看、保证不了什么");
                     stop.Cancel();
                     Pump(300);
