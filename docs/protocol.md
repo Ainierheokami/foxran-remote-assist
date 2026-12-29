@@ -23,6 +23,7 @@
 ```
 
 - `always` 不用再问，`ask` 每次问，`never` 不许（服务器不必再交过来；真交来了客户端直接回 refused）。
+- `control` 只有 `ask` 和 `never`：允许了键鼠就等于把整台电脑交出去，每场实时操控都要重新问。服务器收到 `always` 按 `ask` 看。
 - `folder` 看文件夹和文件，`screenshot` 单张截图和实时画面，`run` 命令，`write_file` 改文件，`control` 键盘鼠标。
 - `query` 类只读查询始终可以。
 - 同意页默认：folder、screenshot 是 ask，其余 never。
