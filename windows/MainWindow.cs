@@ -345,9 +345,7 @@ namespace FoxranAssist
             stack.Children.Add(card);
             bool filled = LastTime.Fill(session.Permits, session.Server);
             Dictionary<string, string> chosen = session.Permits.All();
-            stack.Children.Add(Say("对方能做什么，由你来定" + (filled ? "（已照上次的选好）" : ""), 14, null, true));
-            stack.Children.Add(Say(Whole, 12, Amber, false, 4));
-            stack.Children.Add(Choices(Permits.Kinds, chosen));
+            stack.Children.Add(Choices(Permits.Kinds, chosen, Say(filled ? "能做什么（照上次选的）" : "对方能做什么", 14, null, true), Say(Whole, 12, Amber, false, 4)));
             stack.Children.Add(AdminRow(code));
             string note = "随时能改。对方还能查系统信息和日志；由 AI 助手协助操作，记录在对方服务器上留 30 天" + (session.Server.Scheme == "http" ? "。这个地址没有加密，只在自己的局域网里用" : "");
             stack.Children.Add(Say(note, 12, Gray, false, 12));
@@ -381,7 +379,7 @@ namespace FoxranAssist
         static readonly string[][] Answers = { new[] { Permits.Ask, "每次问我" }, new[] { Permits.Always, "直接允许" }, new[] { Permits.Never, "不允许" } };
 
         /// <summary>逐项选：每次问我、直接允许、不允许。选了就写进 chosen，由调用的地方决定什么时候生效。</summary>
-        UIElement Choices(string[] kinds, Dictionary<string, string> chosen)
+        UIElement Choices(string[] kinds, Dictionary<string, string> chosen, UIElement title = null, UIElement about = null)
         {
             var all = new StackPanel();
             var picks = new List<RadioButton>();
@@ -412,9 +410,9 @@ namespace FoxranAssist
             Border card = Card(all, 12);
             card.Padding = new Thickness(12, 0, 10, 0);
             card.Margin = new Thickness(0, 8, 0, 6);
-            if (kinds.Length < Permits.Kinds.Length) return card;
-            // 嫌一项项选麻烦的，一下全改
-            var quick = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+            if (title == null) return card;
+            // 嫌一项项选麻烦的，标题旁边能一下全改
+            var quick = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             foreach (string[] answer in Answers.Take(2))
             {
                 string name = answer[1];
@@ -423,7 +421,12 @@ namespace FoxranAssist
                 quick.Children.Add(set);
             }
             var both = new StackPanel();
-            both.Children.Add(quick);
+            DockPanel.SetDock(quick, Dock.Right);
+            var head = new DockPanel();
+            head.Children.Add(quick);
+            head.Children.Add(title);
+            both.Children.Add(head);
+            both.Children.Add(about);
             both.Children.Add(card);
             return both;
         }
@@ -588,9 +591,7 @@ namespace FoxranAssist
             if (cover.Visibility == Visibility.Visible) return;
             Dictionary<string, string> chosen = session.Permits.All();
             var stack = new StackPanel();
-            stack.Children.Add(Say("对方能做什么？", 18, null, true));
-            stack.Children.Add(Say("点确定后马上生效。" + Whole, 13, Gray, false, 6));
-            stack.Children.Add(Choices(Permits.Kinds, chosen));
+            stack.Children.Add(Choices(Permits.Kinds, chosen, Say("对方能做什么？", 18, null, true), Say("点确定后马上生效。" + Whole, 13, Gray, false, 6)));
             Button done = Push("确定", "Dark", delegate { session.SetPermits(chosen); LastTime.Keep(chosen, session.Server); Uncover(); });
             done.Margin = new Thickness(0, 10, 0, 0);
             Cover(stack, done);
