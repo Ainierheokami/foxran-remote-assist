@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text;
 using System.Threading;
 using System.Windows.Automation;
 
@@ -144,6 +145,22 @@ namespace FoxranAssist
             return new Box((int)Math.Round(rect.X), (int)Math.Round(rect.Y), (int)Math.Round(rect.Width), (int)Math.Round(rect.Height));
         }
 
+        /// <summary>只能选不能打字的下拉框，有的不把选中的写在“内容”里：问它选了哪项，再不行问窗口上写的字。</summary>
+        static string Picked(AutomationElement box)
+        {
+            object pattern;
+            if (box.TryGetCurrentPattern(SelectionPattern.Pattern, out pattern))
+            {
+                AutomationElement[] chosen = ((SelectionPattern)pattern).Current.GetSelection();
+                if (chosen.Length > 0 && !string.IsNullOrEmpty(chosen[0].Current.Name)) return chosen[0].Current.Name;
+            }
+            int handle = box.Current.NativeWindowHandle;
+            if (handle == 0) return "";
+            var text = new StringBuilder(300);
+            IntPtr length;
+            return Win.AskText(new IntPtr(handle), 13, new IntPtr(text.Capacity), text, 2, 200, out length) == IntPtr.Zero ? "" : text.ToString();
+        }
+
         static Dictionary<string, object> Describe(AutomationElement thing, Box bounds, string above, bool leaf)
         {
             string kind;
@@ -162,6 +179,7 @@ namespace FoxranAssist
             else
             {
                 string value = Plain.Line(thing.GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string ?? "", 200);
+                if (value.Length == 0 && kind == "combobox") value = Plain.Line(Picked(thing), 200);
                 if (value.Length > 0 && value != name) said["value"] = value;
             }
             if (!now.IsEnabled) said["off"] = true;

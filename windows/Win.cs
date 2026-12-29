@@ -29,6 +29,7 @@ namespace FoxranAssist
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")] public static extern IntPtr AskText(IntPtr window, int message, IntPtr size, StringBuilder text, int flags, int ms, out IntPtr result);
         [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr window);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Edges rect);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);

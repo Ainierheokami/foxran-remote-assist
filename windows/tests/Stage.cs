@@ -149,7 +149,7 @@ namespace FoxranAssist
             Location = new Point(200, 180);
             ClientSize = new Size(800, 480);
             BackColor = Color.White;
-            Controls.AddRange(new WinForms.Control[] { box, badge, pad, light, tick1, secret, gray, paper });
+            Controls.AddRange(new WinForms.Control[] { box, badge, pad, light });
             paper.Items.AddRange(new object[] { "A4", "B5", "信封" });
             paper.SelectedIndex = 0;
             foreach (WinForms.Control one in new WinForms.Control[] { this, pad, light, badge })
@@ -196,6 +196,7 @@ namespace FoxranAssist
                 case "add": box.Text += part[1]; break;
                 case "caret": box.Controls.Add(new WinForms.Panel { Left = 200, Top = 50, Width = 1, Height = 16, BackColor = Color.Black }); break;
                 case "restore": WindowState = WinForms.FormWindowState.Normal; break;
+                case "form": Controls.AddRange(new WinForms.Control[] { tick1, secret, gray, paper }); break;  // 读控件用的，别的测试不要
                 case "clear": box.Text = ""; box.Controls.Clear(); break;
                 case "reset": light.BackColor = Color.LightGray; light.Text = "没点"; break;
                 case "badge": badge.Visible = part[1] == "on"; break;

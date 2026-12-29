@@ -575,7 +575,9 @@ async def live(out, shots):
         async def parts(**which):
             await assist.send("parts", **which)
             said = await assist.heard("parts")
-            return said, {one["name"]: one for one in said.get("parts", [])}
+            # 同名的取靠后的，框和里面的字同名时要字
+            return said, {one["name"]: one for one in sorted(said.get("parts", []), key=lambda one: one["type"] != "other")}
+        await tell("form")
         check("parts" in ready["can"], "说自己会读控件")
         start = time.monotonic()
         said, named = await parts(window=handle)
@@ -601,7 +603,7 @@ async def live(out, shots):
         await asyncio.sleep(0.4)
         said, named = await parts(window=handle)
         check(got["ok"] and named["纸张"].get("value") == "B5", f"选中了 B5 {got} {named['纸张']}")
-        edit = next(one for one in said["parts"] if one["type"] == "edit" and not one.get("password"))
+        edit = next(one for one in said["parts"] if one["type"] in ("edit", "document") and not one.get("password"))
         got = await assist.act({"do": "click", "part": edit["n"]}, {"do": "type", "text": "按编号打字"}, on={"n": 0})
         check(got["ok"] and await text("按编号打字"), f"点输入框再打字 {got}")
         got = await assist.act({"do": "key", "keys": ["ctrl", "a"]}, {"do": "key", "keys": ["delete"]}, on={"n": 0})
