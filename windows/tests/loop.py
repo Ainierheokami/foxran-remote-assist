@@ -20,7 +20,7 @@ from pathlib import Path
 
 import psutil
 from aiohttp import ClientSession, WSMsgType, web
-from PIL import Image
+from PIL import Image, ImageGrab
 
 import seal
 
@@ -653,6 +653,15 @@ async def watching(ui, assist):
     await asyncio.sleep(2.5)
     await ui.do("gone " + bar)
 
+    # 要的是操作，键盘鼠标却不允许：不问，只给看
+    await change("看屏幕：直接允许", "键盘鼠标：不允许")
+    assist.begin()
+    check((await assist.heard("ready"))["control"] is False, "看屏幕直接允许、键鼠不允许：不问，只给看")
+    await ui.do("click 停止共享")
+    await assist.heard("bye", 5)
+    await asyncio.sleep(2.5)
+    await change("看屏幕：直接允许")
+
     # 键盘鼠标也能一直允许
     await change("键盘鼠标：直接允许")
     assist.begin()
@@ -1276,8 +1285,12 @@ async def live(out, shots):
         asking = await assist.view(mode="screen")
         (shots / "live-asking.jpg").write_bytes(asking["jpeg"])
         got = await assist.act({"do": "click", **inside(asking, x + w // 2, y + h // 2)}, on=asking)
+        check(not got["ok"] and not job.done(), f"不点同意弹窗：{got.get('text')}")
+        await assist.act({"do": "key", "keys": ["enter"]}, on=asking)
+        check(not job.done(), "弹窗不抢键盘，对方按的键进不了它")
+        await ui.do("show Foxran 远程协助：等你选择")
         typed = await assist.act({"do": "key", "keys": ["enter"]}, on=asking)
-        check(not got["ok"] and not typed["ok"] and not job.done(), f"不点同意弹窗，也不往里按键：{got.get('text')}；{typed.get('text')}")
+        check(not typed["ok"] and not job.done(), f"主人点到弹窗上了，也不往里按键：{typed.get('text')}")
         await ui.do("click 都不给")
         check((await job)["state"] == "refused", "对方自己点了都不给")
 
@@ -1386,7 +1399,11 @@ async def live(out, shots):
         await ui.do("pick 键盘鼠标：不允许")
         await ui.do("click 确定")
         assist.begin()
-        got = await assist.heard("ready")
+        try:
+            got = await assist.heard("ready")
+        except TimeoutError:
+            ImageGrab.grab().save(shots / "live-stuck.png")
+            raise
         check(got["control"] is False, "看屏幕直接允许、键鼠不允许：不问，只给看")
         await ui.do("find 对方正在看你的屏幕")
         await ui.do("gone 停止")  # 只看时状态条收着，鼠标移上去才有按钮
@@ -1461,6 +1478,8 @@ async def main(out, desktop):
                 await asyncio.wait_for(live(out, shots), 600)
             except Exception as error:  # 后面的做不下去了，前面的结果还要看
                 traceback.print_exc()
+                one = assists["K7M29QXEABCD"]
+                print(f"那时候：连过 {one.links} 次，连着 {one.ws is not None}，权限 {one.allow}，要开的 {one.start}，收到 {len(one.frames)} 帧")
                 check(False, f"实时操控没走完：{type(error).__name__} {error}")
     finally:
         forget()

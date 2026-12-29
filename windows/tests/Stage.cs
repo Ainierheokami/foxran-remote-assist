@@ -104,9 +104,9 @@ namespace FoxranAssist
                     System.Windows.Rect rect = Must(name).Current.BoundingRectangle;
                     return (int)rect.X + " " + (int)rect.Y + " " + (int)rect.Width + " " + (int)rect.Height;
                 case "min": ((WindowPattern)Must("Foxran 远程协助").GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Minimized); break;
-                case "show":  // 主窗口跑到最前面
-                    AutomationElement main = Must("Foxran 远程协助");
-                    ((WindowPattern)main.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Normal);
+                case "show":  // 跑到最前面，键盘也归它，和人点了它一下一样
+                    AutomationElement main = Must(name);
+                    if (name == "Foxran 远程协助") ((WindowPattern)main.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Normal);
                     Inject.Send(Inject.Mark, new Inject.Item());
                     Win.SetForegroundWindow(new IntPtr(main.Current.NativeWindowHandle));
                     break;
