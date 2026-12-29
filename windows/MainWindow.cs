@@ -702,7 +702,7 @@ namespace FoxranAssist
             var bar = new System.Windows.Controls.ProgressBar { Height = 3, Maximum = 1, Value = 1, Foreground = Of("#C2803D"), Background = Line, BorderThickness = new Thickness(0) };
             bar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, new DoubleAnimation(1, 0, TimeSpan.FromSeconds(seconds)));
             foot.Children.Add(bar);
-            TextBlock note = Say(seconds + " 秒内没有选择会自动拒绝", 12, Gray, false, 8);
+            TextBlock note = Say(seconds + " 秒" + (no == "知道了" ? "后自动关上" : "内没有选择会自动拒绝"), 12, Gray, false, 8);
             note.HorizontalAlignment = HorizontalAlignment.Center;
             foot.Children.Add(note);
             popup = new Popup(this, stack, foot, seconds);
@@ -779,7 +779,7 @@ namespace FoxranAssist
                 // 存不存是那边的事，这个程序管不到，不能替对方保证
                 if (!control) stack.Children.Add(Say("画面到了对方那边会不会被存下来，这个程序管不到", 13, Amber, false, 10));
                 stack.Children.Add(Say((control && !aim.One ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者" + (control ? "点屏幕上方的「停止」" : "把鼠标移到屏幕上方的小条上点「停止」") + "，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
-            }, "拒绝", "同意", AskSeconds, stop, control ? new[] { Permits.Picture, Permits.Control } : new[] { Permits.Picture }, control ? "这次协助里，看屏幕和键盘鼠标都不用再问我" : "这次协助里，看屏幕都不用再问我"));
+            }, "拒绝", "同意", AskSeconds, stop, control ? new[] { Permits.Picture, Permits.Control } : new[] { Permits.Picture }, control ? "这次协助里，看屏幕和键盘鼠标都不用再问我" + (aim.One ? "，操作整台电脑也不问" : "") : "这次协助里，看屏幕都不用再问我"));
         }
 
         public Task<Dictionary<string, string>> Grant(Op op, string[] want, CancellationToken stop)

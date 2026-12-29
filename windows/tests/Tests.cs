@@ -582,7 +582,7 @@ namespace FoxranAssist
                 Task<bool> one = window.AllowLive("清体力", true, game, stop.Token);
                 Snap(window, folder, "7-live-game");
                 string words = Words(Shown(window));
-                Check(words.Contains("让对方操作这个窗口吗") && words.Contains("星穹铁道") && words.Contains("StarRail.exe") && words.Contains("只能动这一个窗口") && words.Contains("账号可能被处罚") && !words.Contains("整台电脑"), "只操作一个窗口：写明是哪个、游戏有风险");
+                Check(words.Contains("让对方操作这个窗口吗") && words.Contains("星穹铁道") && words.Contains("StarRail.exe") && words.Contains("只能动这一个窗口") && words.Contains("账号可能被处罚") && words.Contains("操作整台电脑也不问"), "只操作一个窗口：写明是哪个、游戏有风险");
                 stop.Cancel();
                 Pump(300);
                 Check(one.IsCompleted && !one.Result, "操作窗口结束时当拒绝");
