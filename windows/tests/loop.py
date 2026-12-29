@@ -954,7 +954,7 @@ async def live(out, shots):
     other = None
     ready = (await target.wait("ready", seconds=20)).split()
     handle, (pad_x, pad_y, box_x, box_y, light_x, light_y, badge_x, badge_y) = ready[4], map(int, ready[5:13])
-    ui = await Window.open(out / "AssistTests.exe", "ui", out / "AssistTests.exe", f"run --server http://127.0.0.1:{PORT} --code K7M29QXE", "shown", env={**os.environ, "BLIND": "1"})
+    ui = await Window.open(out / "AssistTests.exe", "ui", out / "AssistTests.exe", f"run --server http://127.0.0.1:{PORT} --code K7M29QXEABCD", "shown", env={**os.environ, "BLIND": "1"})
 
     async def tell(line):
         since = len(target.lines)
