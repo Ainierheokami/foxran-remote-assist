@@ -107,6 +107,13 @@ namespace FoxranAssist
             Check(Combo.Why(new[] { Combo.Name(0xE038), Combo.Name(0x0F) }, true).Length > 0 && Combo.Why(new[] { Combo.Name(0x1D), Combo.Name(0x38), Combo.Name(0xE053) }, false).Length > 0 && Combo.Why(new[] { Combo.Name(0x11), Combo.Name(0x1E) }, true).Length == 0, "分开按下凑出来的也算");
             Check(Inject.NameOf(0x73) == "f4" && Inject.NameOf(0x4C) == "l" && Inject.NameOf(0x5B) == "win" && Inject.NameOf(0x1B) == "esc" && Inject.NameOf(0x12) == "alt", "键号换回键名");
             Check(Fails(() => Steps("{'do':'click'},{'do':'type','text':'a'}").OnlyOne()).StartsWith("1") && Fails(() => Steps("{'do':'key','keys':['win']}").OnlyOne()).StartsWith("0") && Fails(() => Steps("{'do':'key','keys':['alt','f4']}").OnlyOne()).StartsWith("0") && Fails(() => Steps("{'do':'key','keys':['m']},{'do':'press','scan':56}").OnlyOne()) == "", "不许打字、不许切走");
+            act = Steps("{'do':'front','window':'0x50A2'},{'do':'minimize','window':'0x60'},{'do':'open','app':' 计算器 '}");
+            Check(act.Steps[0].Window == 0x50A2 && act.Steps[1].Window == 0x60 && act.Steps[2].Text == "计算器" && act.Steps.All(step => step.Blind), "切换、最小化、打开程序");
+            for (int i = 0; i < 3; i++) { string only = new[] { "{'do':'front','window':'0x1'}", "{'do':'minimize','window':'0x1'}", "{'do':'open','app':'a'}" }[i]; Check(Fails(() => Steps(only).OnlyOne()).StartsWith("0"), "只操作一个窗口时不许 " + only); }
+            foreach (string wrong in new[] { "{'do':'front'}", "{'do':'front','window':'计算器'}", "{'do':'open'}", "{'do':'open','app':' '}" }) Check(Fails(() => Steps(wrong)).StartsWith("0"), "不对的动作 " + wrong);
+            var menu = new[] { "Word", "WordPad", "画图", "画图 3D", "Excel 2016" };
+            Check(StartMenu.Which(menu, "word") == 0 && StartMenu.Which(menu, "画图") == 2 && StartMenu.Which(menu, "excel") == 4, "先认一模一样的，再认唯一一个包含的");
+            Check(Fails(() => StartMenu.Which(menu, "图")).Contains("画图、画图 3D") && Fails(() => StartMenu.Which(menu, "没有的")).Contains("没有"), "不止一个就列出来");
 
             // 按着的东西
             var grip = new Grip<string>();

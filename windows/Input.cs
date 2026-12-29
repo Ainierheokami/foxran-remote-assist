@@ -361,6 +361,8 @@ namespace FoxranAssist
             clock.Restart();
             bool placed = act.Steps.Any(step => step.Placed || step.Path != null || step.Do == "until_change");
             Frame frame = placed || (act.On > 0 && !act.Steps.All(step => step.Blind)) ? Find(act.On) : null;
+            Frame into = frame;  // 打的字、按的键要进哪个窗口
+            bool switched = false;  // into 是刚切过去的窗口
             raised = false;
             if (Fence != null && !act.Steps.All(step => step.Idle)) Front(null);
             for (at = 0; at < act.Steps.Count; at++)
@@ -373,9 +375,21 @@ namespace FoxranAssist
                     Parts.Place part = Part(step.Part);
                     var its = new Frame { Window = part.Window.ToInt64() };
                     One(step, its, () => Part(step.Part).Middle);
-                    if (frame == null) frame = its;  // 接下来打的字要进同一个程序
+                    if (into == null) into = its;  // 接下来打的字要进同一个程序
                 }
-                else One(step, frame, () => Place(frame, step.X, step.Y));
+                else if (step.Desk)
+                {
+                    into = null;
+                    switched = step.Do == "front";
+                    if (step.Do == "open") OpenApp(step.Text);
+                    else if (step.Do == "minimize") Tuck(new IntPtr(step.Window));
+                    else { Switch(new IntPtr(step.Window)); into = new Frame { Window = step.Window }; }
+                }
+                else
+                {
+                    One(step, step.Do == "type" || step.Do == "key" || step.Do == "press" ? into : frame, () => Place(frame, step.X, step.Y));
+                    if (switched && step.Do == "click") { switched = false; into = null; }  // 点了以后可能开出别的窗口，不再认定是它
+                }
             }
         }
 
@@ -553,7 +567,11 @@ namespace FoxranAssist
 
         void NotOurs(Spot at)
         {
-            if (Own.Island.Has(at)) { Dodge(at); throw new Wrong("那里刚才压着协助程序的状态条，它已经让开了，再点一次"); }
+            if (Own.Island.Has(at))
+            {
+                Dodge(at);
+                if (!Until(800, () => !Own.Island.Has(at))) throw new Wrong("那里压着协助程序的状态条，它没能让开，过一会儿再点");
+            }
             if (Win.Owner(Win.WindowFromPoint(at)) == Win.Self) throw new Wrong("那里是协助程序自己的窗口，不能点");
         }
 
@@ -611,10 +629,68 @@ namespace FoxranAssist
             if (!always) Win.SetWindowPos(window, new IntPtr(-2), 0, 0, 0, 0, Still);
         }
 
+        // ---- 切换窗口、打开程序 ----
+
+        IntPtr Movable(IntPtr window)
+        {
+            Desktop.WindowOf(new View().Pin(window.ToInt64()));
+            if (Win.GetAncestor(window, 2) != window || !Win.IsWindowVisible(window)) throw new Wrong("不能选这个窗口，用 windows 重新列一遍");
+            if (Win.IsHungAppWindow(window)) throw new Wrong("那个程序现在没有响应");
+            if (Win.Above(Win.Owner(window))) throw new Wrong("那个窗口是用管理员身份开的，要对方用管理员身份重新打开协助程序才能动它");
+            return window;
+        }
+
+        /// <summary>切到最前面，键盘也交给它。Windows 只让刚发过输入的程序这么做，所以先发一个什么都不动的鼠标事件。</summary>
+        void Switch(IntPtr window)
+        {
+            Movable(window);
+            Raise(window);
+            Put(new Inject.Item());
+            Win.SetForegroundWindow(window);
+            if (!Until(1000, () => Hands.Belongs(Win.GetForegroundWindow(), window))) throw new Wrong("没能切到那个窗口，可能有别的窗口拦着，先看看画面");
+            Wait(120);  // 还原、换前台的动画走完，键盘焦点才稳
+        }
+
+        void Tuck(IntPtr window)
+        {
+            Movable(window);
+            Win.ShowWindow(window, 6);
+            if (!Until(1000, () => Win.IsIconic(window))) throw new Wrong("那个窗口收不起来");
+            Wait(120);
+        }
+
+        void OpenApp(string name)
+        {
+            IntPtr before = Win.GetForegroundWindow();
+            StartMenu.Open(name);
+            Until(5000, () => { IntPtr now = Win.GetForegroundWindow(); return now != before && now != IntPtr.Zero && Win.Owner(now) != Win.Self; });
+            Wait(300);
+        }
+
+        bool Until(int ms, Func<bool> ready)
+        {
+            for (long until = clock.ElapsedMilliseconds + ms; !ready(); Wait(50)) if (clock.ElapsedMilliseconds >= until) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// 最前面是协助程序的主窗口：收起来，换到后面那个。Alt+Tab、别的窗口关掉以后都可能轮到它。
+        /// 有弹窗在等主人选时不动，字也不能打进去。
+        /// </summary>
+        void StepBack(IntPtr ours)
+        {
+            if (Own.Asking) return;
+            IntPtr next = Desktop.Front();
+            if (!Win.IsIconic(ours)) Win.ShowWindow(ours, 6);
+            if (next != IntPtr.Zero) { Raise(next); Put(new Inject.Item()); Win.SetForegroundWindow(next); }
+            Until(600, () => { IntPtr now = Win.GetForegroundWindow(); return now != IntPtr.Zero && Win.Owner(now) != Win.Self; });
+        }
+
         void MayType(Frame frame)
         {
             if (Fence != null) { Front(null); return; }
             IntPtr front = Win.GetForegroundWindow();
+            if (front != IntPtr.Zero && Win.Owner(front) == Win.Self) { StepBack(front); front = Win.GetForegroundWindow(); }
             int owner = front == IntPtr.Zero ? 0 : Win.Owner(front);
             if (owner == Win.Self) throw new Wrong("最前面是协助程序自己的窗口，不能往里打字");
             if (frame != null && frame.Window != 0 && owner != Win.Owner(new IntPtr(frame.Window))) throw new Wrong("要打字的窗口不在最前面，先点它一下");

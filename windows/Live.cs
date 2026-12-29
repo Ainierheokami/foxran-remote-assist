@@ -496,7 +496,7 @@ namespace FoxranAssist
             Dictionary<string, object> ready = Desktop.List();
             ready["t"] = "ready";
             ready["control"] = control;
-            ready["can"] = new[] { "parts", "game" };
+            ready["can"] = new[] { "parts", "game", "windows" };
             Task ignored = Say(ready);
             if (Why.Length > 0) ignored = Say("paused", "why", Why);
             if (badView.Length > 0) ignored = Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", badView } });

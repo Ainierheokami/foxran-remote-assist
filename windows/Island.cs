@@ -1,4 +1,5 @@
 // 屏幕顶上的状态条：实时操控的时候一直在，说清楚对方正在做什么，随时能暂停、停止。
+// 对方在操作、又一直在说做到哪了的时候不收起来，免得看不出是在想还是卡住了。
 // 对方只是看的时候一直收成小条，鼠标移上去才展开：画面可能一天里开开关关很多次。
 // 除了狐狸图标（拖动用）和按钮，别的地方都点得穿，不挡对方用电脑。
 using System;
@@ -78,6 +79,7 @@ namespace FoxranAssist
             main = MainWindow.Say("", 13, Brushes.White, true);
             more = MainWindow.Say("", 11, Quiet, false, 2);
             foreach (TextBlock text in new[] { main, more }) { text.TextWrapping = TextWrapping.NoWrap; text.TextTrimming = TextTrimming.CharacterEllipsis; text.MaxWidth = 290; }
+            more.MaxWidth = 340;
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             words.Children.Add(main);
             words.Children.Add(more);
@@ -165,6 +167,7 @@ namespace FoxranAssist
         bool NeedOpen(bool hover)
         {
             if (!Live.Control) return hover || Live.Why == "button";
+            if (Live.State == "on" && Live.Status.Length > 0) return true;
             return first || hover || asking || Live.State == "over" || Live.State == "offline" || Live.Why.Length > 0 || stayUntil - Environment.TickCount > 0;
         }
 
@@ -172,6 +175,7 @@ namespace FoxranAssist
         {
             open = wide;
             more.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+            more.MinWidth = Live.Control && Live.Status.Length > 0 ? more.MaxWidth : 0;  // 话一直在换，宽度别跟着抖
             bool push = wide && Live.State != "over" && !asking;
             if (push && buttons.Visibility != Visibility.Visible) Slide(buttons, OpacityProperty, 0, 1);
             buttons.Visibility = push ? Visibility.Visible : Visibility.Collapsed;

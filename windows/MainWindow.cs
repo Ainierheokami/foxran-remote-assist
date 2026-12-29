@@ -678,9 +678,11 @@ namespace FoxranAssist
             try { await asking.WaitAsync(stop); }
             catch (OperationCanceledException) { return false; }
             if (island != null) island.Asking = true;
+            Own.Asking = true;
             try { return await AskNow(fill, no, yes, seconds, stop, kinds, more); }
             finally
             {
+                Own.Asking = false;
                 asking.Release();
                 if (island != null) island.Asking = false;
             }
@@ -1049,10 +1051,11 @@ namespace FoxranAssist
             return made;
         }
 
+        /// <summary>一律 JPEG：整屏的 PNG 有三四 MB，慢的线路上要传十几秒，字的清楚程度看不出差别。</summary>
         public static byte[] Encode(BitmapSource shot)
         {
-            byte[] data = Save(new PngBitmapEncoder(), shot);
-            for (int quality = 88; data.Length > MaxImage && quality > 20; quality -= 20) data = Save(new JpegBitmapEncoder { QualityLevel = quality }, shot);
+            byte[] data = null;
+            for (int quality = 88; data == null || (data.Length > MaxImage && quality > 20); quality -= 20) data = Save(new JpegBitmapEncoder { QualityLevel = quality }, shot);
             return data;
         }
 

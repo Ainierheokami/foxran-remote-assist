@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -120,6 +121,61 @@ namespace FoxranAssist
             return new Dictionary<string, string> {
                 { "os", system }, { "computer", Environment.MachineName }, { "user", Environment.UserName }, { "admin", IsAdmin() ? "是" : "否" }, { "version", Session.Version }
             };
+        }
+    }
+
+    /// <summary>打开开始菜单里的程序，和点一下它一样：只按名字找，不收路径和参数。</summary>
+    public static class StartMenu
+    {
+        static object Call(object on, string name, params object[] with)
+        {
+            return on.GetType().InvokeMember(name, BindingFlags.InvokeMethod | BindingFlags.GetProperty, null, on, with);
+        }
+
+        /// <summary>第几个是要找的。先认一模一样的，再认唯一一个包含它的。</summary>
+        public static int Which(IList<string> names, string wanted)
+        {
+            var close = new List<int>();
+            for (int i = 0; i < names.Count; i++)
+            {
+                if (string.Equals(names[i], wanted, StringComparison.OrdinalIgnoreCase)) return i;
+                if (names[i].IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0) close.Add(i);
+            }
+            if (close.Count == 1) return close[0];
+            if (close.Count == 0) throw new Wrong("开始菜单里没有「" + wanted + "」");
+            var some = new List<string>();
+            foreach (int i in close) if (some.Count < 6) some.Add(names[i]);
+            throw new Wrong("开始菜单里叫这个的不止一个，写全名：" + string.Join("、", some));
+        }
+
+        /// <summary>开始菜单里所有的程序，商店装的也在里面。系统的这套接口只能在单线程套间里用。</summary>
+        public static void Open(string wanted)
+        {
+            string problem = "";
+            var work = new Thread(delegate() {
+                try
+                {
+                    object shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true));
+                    object items = Call(Call(shell, "NameSpace", "shell:AppsFolder"), "Items");
+                    var names = new List<string>();
+                    var paths = new List<string>();
+                    for (int i = 0, count = (int)Call(items, "Count"); i < count; i++)
+                    {
+                        object item = Call(items, "Item", i);
+                        names.Add((string)Call(item, "Name"));
+                        paths.Add((string)Call(item, "Path"));
+                    }
+                    // 交给资源管理器去开：协助程序是管理员身份时，开出来的也不会带着管理员身份
+                    string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    using (Process.Start(new ProcessStartInfo(explorer, "\"shell:AppsFolder\\" + paths[Which(names, wanted)] + "\"") { UseShellExecute = false })) { }
+                }
+                catch (Wrong wrong) { problem = wrong.Message; }
+                catch (Exception error) { problem = "没打开：" + error.Message; }
+            }) { IsBackground = true, Name = "开始菜单" };
+            work.SetApartmentState(ApartmentState.STA);
+            work.Start();
+            if (!work.Join(8000)) throw new Wrong("开始菜单一直没有回应");
+            if (problem.Length > 0) throw new Wrong(problem);
         }
     }
 }

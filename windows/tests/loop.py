@@ -1224,9 +1224,52 @@ async def live(out, shots):
         screen = ready["screens"][0]["rect"]
         spot = inside(head, x + w // 2, y + 15)
         got = await assist.act({"do": "click", **spot}, on=head)
-        check(not got["ok"] and "状态条" in got["text"], f"不点状态条：{got.get('text')}")
-        await asyncio.sleep(0.4)
-        check((await assist.act({"do": "click", **spot}, on=head))["ok"], "状态条让开了，再点就行")
+        moved = list(map(int, (await ui.do("where Foxran 远程协助状态条")).split()))
+        check(got["ok"] and moved[0] != x, f"状态条压着要点的地方：自己让开，接着点 {got} {x} → {moved[0]}")
+
+        # 切换窗口、最小化、打开程序；最前面是协助程序自己时照样能打字
+        check("windows" in ready["can"], "说自己会切换窗口")
+        focused = lambda said: next((one["title"] for one in said["windows"] if one["focused"]), "")
+        other = await Program.open(out / "AssistTests.exe", "target", "另一个窗口")
+        second = (await other.wait("ready", seconds=20)).split()[4]
+        got = await assist.act({"do": "front", "window": second}, {"do": "key", "keys": ["b"]}, on={"n": 0})
+        there = await listing(assist)
+        check(got["ok"] and focused(there) == "另一个窗口" and any(one.startswith("key") and one.endswith(" B") for one in other.lines), f"切过去，键进的是它 {got} {focused(there)}")
+        since = await quiet()
+        got = await assist.act({"do": "minimize", "window": second}, {"do": "front", "window": handle}, {"do": "key", "keys": ["c"]}, on={"n": 0})
+        there = await listing(assist)
+        check(got["ok"] and next(one for one in there["windows"] if one["id"] == second)["minimized"] and focused(there) == "测试窗口" and any(one.startswith("key") and one.endswith(" C") for one in target.lines[since:]), f"一串里最小化、切换、按键 {got}")
+        got = await assist.act({"do": "front", "window": second}, on={"n": 0})
+        there = await listing(assist)
+        check(got["ok"] and focused(there) == "另一个窗口" and not next(one for one in there["windows"] if one["id"] == second)["minimized"], f"收起来的也切得回来 {got}")
+        got = await assist.act({"do": "front", "window": "0x1"}, on={"n": 0})
+        check(not got["ok"], f"没有的窗口 {got.get('text')}")
+        await assist.act({"do": "front", "window": handle}, on={"n": 0})
+        await other.close()
+        other = None
+        await ui.do("show Foxran 远程协助")
+        await asyncio.sleep(0.5)
+        since = await quiet()
+        got = await assist.act({"do": "key", "keys": ["d"]}, on={"n": 0})
+        await ui.do("small Foxran 远程协助")
+        check(got["ok"] and any(one.startswith("key") and one.endswith(" D") for one in target.lines[since:]), f"最前面是协助程序的主窗口：收起来再按键 {got}")
+        got = await assist.act({"do": "open", "app": "没有这个程序"}, on={"n": 0})
+        check(not got["ok"] and "没有" in got["text"], f"开始菜单里没有的 {got.get('text')}")
+        start = time.monotonic()
+        got = await assist.act({"do": "open", "app": "Character Map"}, on={"n": 0})
+        there = await listing(assist)
+        check(got["ok"] and any("charmap" in one["app"].lower() for one in there["windows"]), f"打开开始菜单里的程序，{time.monotonic() - start:.1f} 秒 {got} {[one['title'] for one in there['windows']]}")
+        for one in psutil.process_iter(["name"]):
+            if (one.info["name"] or "").lower() == "charmap.exe":
+                one.kill()
+        await assist.act({"do": "front", "window": handle}, on={"n": 0})
+
+        # 一直说做到哪了，状态条就不收起来
+        await assist.send("status", text="正在想下一步（4 秒）")
+        await asyncio.sleep(3.5)
+        await ui.do("find 对方说：正在想下一步（4 秒）")
+        check(int((await ui.do("where 暂停")).split()[2]) > 10, "状态条一直展开着")
+        head = await assist.view(mode="screen")
         job = asyncio.create_task(assist.ask("request", want=["run"]))
         await ui.do("find 对方想请你放开几项权限")
         x, y, w, h = map(int, (await ui.do("where 都不给")).split())
@@ -1244,6 +1287,7 @@ async def live(out, shots):
         await ui.do("click 发送")
         got = await job
         picture = Image.open(io.BytesIO(base64.b64decode(got["image"])))
+        check(picture.format == "JPEG", "单张截图是 JPEG")
         check(got["state"] == "done" and picture.size == tuple(mine["rect"][2:]), f"单张截图只截那个窗口 {picture.size}")
         await asyncio.sleep(1)
 

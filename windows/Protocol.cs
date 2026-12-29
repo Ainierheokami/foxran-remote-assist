@@ -323,7 +323,8 @@ namespace FoxranAssist
     /// <summary>一步动作。坐标还是图里的像素。</summary>
     public class Step
     {
-        public string Do, Button = "left", Text = "";
+        public string Do, Button = "left", Text = "";  // open 时 Text 是程序名
+        public long Window;  // front、minimize 要动的窗口
         public bool Placed;
         public double X, Y, Cps = 25;
         public int Ms = -1, Count = 1, Dx, Dy;
@@ -333,7 +334,9 @@ namespace FoxranAssist
         public int Part;  // 控件编号，用它就不用坐标
         public int Scan;  // 按键的扫描码，扩展键带 0xE000
         /// <summary>不看画面，也就不用管是哪一帧。</summary>
-        public bool Blind { get { return Do == "press" || Do == "release" || Do == "turn" || Do == "wait"; } }
+        public bool Blind { get { return Do == "press" || Do == "release" || Do == "turn" || Do == "wait" || Desk; } }
+        /// <summary>切换窗口、最小化、打开程序。</summary>
+        public bool Desk { get { return Do == "front" || Do == "minimize" || Do == "open"; } }
         /// <summary>只是等和松手，窗口在不在前面都能做。</summary>
         public bool Idle { get { return Do == "release" || Do == "up" || Do == "wait" || Do == "until_change"; } }
     }
@@ -470,7 +473,7 @@ namespace FoxranAssist
         {
             for (int i = 0; i < Steps.Count; i++)
             {
-                string no = Steps[i].Do == "type" ? "这一场只能操作选定的窗口，不能打字" : Steps[i].Do == "key" ? Combo.Why(Steps[i].Keys, true) : "";
+                string no = Steps[i].Desk ? "这一场只能操作选定的窗口，不能切换窗口、打开程序" : Steps[i].Do == "type" ? "这一场只能操作选定的窗口，不能打字" : Steps[i].Do == "key" ? Combo.Why(Steps[i].Keys, true) : "";
                 if (no.Length > 0) throw new Wrong(no) { Step = i };
             }
         }
@@ -555,6 +558,14 @@ namespace FoxranAssist
                 case "until_change":
                     step.Rect = Pick.Rect(data, "rect");
                     if (step.Ms < 0) step.Ms = 3000;
+                    break;
+                case "front":
+                case "minimize":
+                    step.Window = View.IdOf(Pick.Text(data, "window"));
+                    break;
+                case "open":
+                    step.Text = Plain.Line(Pick.Text(data, "app"), 100).Trim();
+                    if (step.Text.Length == 0) throw new Wrong("要写打开哪个程序");
                     break;
                 default:
                     throw new Wrong("不会做这个动作：" + step.Do);

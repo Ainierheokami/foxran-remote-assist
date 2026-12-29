@@ -192,6 +192,8 @@ namespace FoxranAssist
 
         public static void Place(Box where, bool hidden) { lock (gate) { island = where; excluded = hidden; } }
         public static Box Island { get { lock (gate) return island; } }
+        /// <summary>有弹窗在等电脑主人选，这时不能替他把窗口收起来。</summary>
+        public static volatile bool Asking;
         /// <summary>老系统排除不了，只能在抓到的图里涂掉。</summary>
         public static Box MustPaint { get { lock (gate) return excluded ? new Box() : island; } }
     }
