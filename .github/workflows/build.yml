@@ -1,9 +1,6 @@
 name: build
 on:
-  push:
-    branches: [main, v2]
-    tags: ["v*"]
-  pull_request:
+  workflow_dispatch:  # 平时在自己的 Windows 机器上编译和测试，不自动跑；要用时手动点
 permissions:
   contents: read
 # 编译只做一次，编完马上记下校验值；测试和发布用的都是那一个文件，各自再核对一遍。

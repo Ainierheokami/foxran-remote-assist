@@ -65,10 +65,10 @@ python windows\tests\loop.py 输出目录 --desktop   # 另外真的截屏、点
 输出目录\AssistTests.exe speed 结果.txt          # 测速，约一分钟，只抓屏、缩小、压缩，不动鼠标键盘；会开一个全屏的会动的窗口，测完自己关
 ```
 
-`--desktop` 和 `card` 会占用鼠标键盘，只在没人用的机器上跑；GitHub Actions 每次都会跑，图片在构建结果里。
+`--desktop` 和 `card` 会占用鼠标键盘，只在没人用的机器上跑；GitHub Actions 里的 build 只在手动点的时候跑。
 
 ## 发布
 
-改 `Session.cs` 的 `Version` 和 `Program.cs` 的两个版本号，推 `v版本号` 标签，GitHub 会编译一次、拿那个文件测试、核对校验值后放到 Releases。然后把服务器那边 `program.py` 里的版本和 SHA256 改成新的：宿主只认这一个文件，对不上就不发给对方。
+改 `Session.cs` 的 `Version` 和 `Program.cs` 的两个版本号，在 Windows 上编译一次，测过的就是要发的那个文件；算好 SHA256，打 `v版本号` 标签，用 `gh release create` 把 exe 和 `.sha256` 放到 Releases。然后把服务器那边 `program.py` 里的版本和 SHA256 改成新的：宿主只认这一个文件，对不上就不发给对方。
 
 还没有代码签名，第一次打开时 Windows 可能弹蓝色提示，点「更多信息」再点「仍要运行」。
