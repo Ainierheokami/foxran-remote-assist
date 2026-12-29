@@ -78,7 +78,7 @@ namespace FoxranAssist
             dot = new Ellipse { Width = 7, Height = 7, Margin = new Thickness(10, 1, 7, 0), VerticalAlignment = VerticalAlignment.Center };
             main = MainWindow.Say("", 13, Brushes.White, true);
             more = MainWindow.Say("", 11, Quiet, false, 2);
-            foreach (TextBlock text in new[] { main, more }) { text.TextWrapping = TextWrapping.NoWrap; text.TextTrimming = TextTrimming.CharacterEllipsis; text.MaxWidth = 290; }
+            foreach (TextBlock text in new[] { main, more }) { text.TextWrapping = TextWrapping.NoWrap; text.TextTrimming = TextTrimming.CharacterEllipsis; text.MaxWidth = 290; text.HorizontalAlignment = HorizontalAlignment.Left; }
             more.MaxWidth = 340;
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             words.Children.Add(main);

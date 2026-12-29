@@ -1414,6 +1414,10 @@ async def live(out, shots):
         await ui.do("click 停止共享")
         check((await assist.heard("bye", 5))["text"] != "", "主窗口里点停止共享")
         await asyncio.sleep(3)
+        check(assist.allow["screenshot"] == "ask", "主人亲手停掉，看屏幕退回每次问我")
+        await ui.do("click 更改权限")
+        await ui.do("pick 看屏幕：直接允许")
+        await ui.do("click 确定")
 
         # 一连上就锁着屏
         lock = await Program.open(out / "AssistTests.exe", "poke", "lock", 9)
