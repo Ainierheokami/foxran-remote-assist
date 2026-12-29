@@ -55,7 +55,7 @@ class Assist:
         self.tag = seal.tag(self.key)
         self.allow, self.info, self.device, self.bell = {}, {}, "", asyncio.Event()
         self.ops, self.results, self.left = [], {}, False
-        self.relayed = False
+        self.relayed, self.polls = False, 0
         self.up, self.down, self.sent = b"", b"", 0
         self.live, self.ws, self.said, self.start = None, None, [], None
         self.frames, self.acking, self.seq, self.links, self.last = [], True, 0, 0, None
@@ -163,7 +163,11 @@ def routes():
         assist, data, answer = await opened("poll", request)
         assist.allow = data["allow"]
         until = time.monotonic() + 25
+        mine = assist.polls = assist.polls + 1
+        assist.bell.set()
         while True:
+            if mine != assist.polls:  # 和真的服务器一样只留最新的：改了权限会断开重来，旧的还挂着就会把通知抢走
+                return answer(op=None, live=None, seconds_left=3500)
             assist.bell.clear()
             op = next((one for one in assist.ops if one["id"] not in data["have"]), None)
             if assist.state == "over":
