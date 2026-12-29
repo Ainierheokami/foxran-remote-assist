@@ -78,6 +78,16 @@ namespace FoxranAssist
             return item;
         }
 
+        /// <summary>从现在的位置再挪多少。游戏转视角看的是这个，不看鼠标停在哪。</summary>
+        public static Item Turn(int dx, int dy)
+        {
+            var item = new Item();
+            item.What.Mouse.X = dx;
+            item.What.Mouse.Y = dy;
+            item.What.Mouse.Flags = 0x2000 | 0x0001;
+            return item;
+        }
+
         public static Item Button(string button, bool down)
         {
             if (Win.GetSystemMetrics(23) != 0 && button != "middle") button = button == "left" ? "right" : "left";  // 对方把左右键换过来了
@@ -112,6 +122,31 @@ namespace FoxranAssist
             return item;
         }
 
+        /// <summary>按扫描码。很多游戏只认这个，不认键号。</summary>
+        public static Item Scan(int scan, bool down)
+        {
+            var item = new Item { Kind = 1 };
+            item.What.Key.Scan = (short)(scan & 0xFF);
+            item.What.Key.Flags = 8 | ((scan & 0xFF00) == 0xE000 ? 1 : 0) | (down ? 0 : 2);
+            return item;
+        }
+
+        /// <summary>现在真按着的 Ctrl、Alt、Shift、Win，不管是谁按的：对方按着 Alt 时，我们一按 Tab 也会切走。</summary>
+        public static List<string> Modifiers()
+        {
+            var all = new List<string>();
+            foreach (int code in new[] { 0x11, 0x12, 0x10, 0x5B, 0x5C }) if (Win.GetAsyncKeyState(code) < 0) all.Add(code == 0x5C ? "win" : NameOf(code));
+            return all;
+        }
+
+        /// <summary>键号对应的键名。</summary>
+        public static string NameOf(int code)
+        {
+            int at = Array.IndexOf(Codes, code);
+            if (at >= 0) return Act.Named[at];
+            return code >= 0x70 && code <= 0x87 ? "f" + (code - 0x6F) : ((char)code).ToString().ToLowerInvariant();
+        }
+
         static readonly int[] Codes = { 0x11, 0x10, 0x12, 0x5B, 0x0D, 0x1B, 0x09, 0x20, 0x08, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x26, 0x28, 0x25, 0x27, 0x14, 0x2C, 0x5D };
 
         /// <summary>键名换成系统的键号，顺序就是按下的顺序。要按着 Shift 才打得出的符号，自动补上。</summary>
@@ -136,6 +171,53 @@ namespace FoxranAssist
         }
     }
 
+    /// <summary>只操作一个窗口的场次：每次把鼠标键盘发出去之前都问它，由它说行不行。</summary>
+    sealed class Fence
+    {
+        public readonly IntPtr Window;
+        readonly int owner;
+
+        public Fence(IntPtr window)
+        {
+            Window = Desktop.WindowOf(new View().Pin(window.ToInt64()));
+            owner = Win.Owner(window);
+            if (Win.GetAncestor(window, 2) != window || !Win.IsWindowVisible(window) || Shell(window)) throw new Wrong("不能选这个窗口");
+        }
+
+        /// <summary>关掉了。编号以后可能给别的窗口用，所以连程序一起对。</summary>
+        public bool Gone { get { return !Win.IsWindow(Window) || Win.Owner(Window) != owner; } }
+        public bool Above { get { return Win.Above(owner); } }
+        public string App { get { return Win.ProgramOf(owner); } }
+
+        /// <summary>桌面和任务栏。它们和资源管理器的窗口是同一个程序，不能跟着放行。</summary>
+        static bool Shell(IntPtr window)
+        {
+            var kind = new System.Text.StringBuilder(100);
+            Win.GetClassName(window, kind, kind.Capacity);
+            string name = kind.ToString();
+            return name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd";
+        }
+
+        bool Mine(IntPtr top) { return top == Window || (top != IntPtr.Zero && Hands.Belongs(top, Window) && !Shell(top)); }
+
+        /// <summary>现在为什么不能动，空的就是可以。at：鼠标要落在哪，不用鼠标就不写。</summary>
+        public string Why(Spot? at)
+        {
+            if (Gone) return "窗口已经关了";
+            if (!Mine(Win.GetForegroundWindow())) return "最前面的不是选定的那个窗口";
+            if (at.HasValue && !Mine(Win.GetAncestor(Win.WindowFromPoint(at.Value), 2))) return "那个位置不在选定的窗口上";
+            return "";
+        }
+
+        /// <summary>提到最前面，键盘也交给它。Windows 只让刚发过输入的程序这么做，所以先发一个什么都不动的鼠标事件。</summary>
+        public void Raise()
+        {
+            Hands.Raise(Window);
+            Inject.Send(Inject.Mark, new Inject.Item());
+            Win.SetForegroundWindow(Window);
+        }
+    }
+
     /// <summary>做动作的那双手。一个线程按顺序做，别处随时能叫停。</summary>
     sealed class Hands : IDisposable
     {
@@ -145,14 +227,17 @@ namespace FoxranAssist
         readonly Queue<Act> queue = new Queue<Act>();
         readonly AutoResetEvent bell = new AutoResetEvent(false);
         readonly ManualResetEvent halt = new ManualResetEvent(false);
-        readonly List<Inject.Item> held = new List<Inject.Item>();  // 每样按着的东西，松开它要发什么
+        readonly Grip<Inject.Item> grip = new Grip<Inject.Item>();  // 按着的东西。用它要先拿 gate
+        static readonly Stopwatch since = Stopwatch.StartNew();
         readonly Beat beat = new Beat();
         readonly Random random = new Random();
         readonly Stopwatch clock = new Stopwatch();
         readonly Eye eye = new Eye();
         string blocked = "", why = "";
-        bool over;
+        bool over, raised;  // raised：这一串动作里已经把窗口提到前面过
 
+        /// <summary>只操作一个窗口的场次才有。</summary>
+        public Fence Fence;
         /// <summary>按帧号找那一帧；那一帧之后窗口或目标挪了多少。都由 Live 回答，答不了就抛 Wrong。</summary>
         public Func<int, Frame> Find;
         public Func<Frame, Spot> Drift;
@@ -178,10 +263,28 @@ namespace FoxranAssist
             string no;
             lock (gate)
             {
+                grip.Heard(Now);
                 no = over ? "已经停了" : blocked.Length > 0 ? blocked : queue.Count >= 50 ? "排着的动作太多了" : "";
                 if (no.Length == 0) queue.Enqueue(act);
             }
             if (no.Length > 0) Done(act.Seq, false, 0, no); else bell.Set();
+        }
+
+        static long Now { get { return since.ElapsedMilliseconds; } }
+
+        /// <summary>对面说还在，按着的接着按。</summary>
+        public void Heard() { lock (gate) grip.Heard(Now); }
+
+        /// <summary>隔一会儿来看一眼按着的：对面没声音了，或者选定的窗口不在前面了，就全松开。</summary>
+        public void Mind()
+        {
+            string wrong;
+            lock (gate)
+            {
+                if (grip.Count == 0 || halt.WaitOne(0)) return;
+                wrong = grip.Silent(Now) ? "3 秒没有新的动作，按着的都松开了" : Fence != null ? Fence.Why(null) : "";
+            }
+            if (wrong.Length > 0) Cancel(wrong);
         }
 
         /// <summary>不许动，直到 Unblock。正在做的立刻停，排着的都不做了。</summary>
@@ -205,19 +308,21 @@ namespace FoxranAssist
         /// <summary>松开所有按着的。锁屏时系统不收，留着等回来再松。</summary>
         public void Release()
         {
-            lock (gate)
-                for (int i = held.Count - 1; i >= 0; i--)
-                    if (Inject.Send(Inject.Mark, held[i])) held.RemoveAt(i);
+            lock (gate) grip.Let(up => Inject.Send(Inject.Mark, up));
         }
 
         /// <summary>该松没松掉的（上面说的锁屏那种），再试一次。</summary>
-        public void ReleaseStuck() { lock (gate) if (held.Count > 0 && halt.WaitOne(0)) Release(); }
+        public void ReleaseStuck() { lock (gate) if (grip.Count > 0 && halt.WaitOne(0)) Release(); }
 
         public void Dispose()
         {
             lock (gate) over = true;
             Cancel("已经停了");
             bell.Set();
+            // 锁着屏的时候停的，松不掉：等回到桌面再松，不能就这么按着走了
+            bool stuck;
+            lock (gate) stuck = grip.Count > 0;
+            if (stuck) new Thread(delegate() { while (true) { Thread.Sleep(300); lock (gate) { Release(); if (grip.Count == 0) return; } } }) { IsBackground = true, Name = "松手" }.Start();
             AppDomain.CurrentDomain.ProcessExit -= Leaving;
             AppDomain.CurrentDomain.UnhandledException -= Leaving;
         }
@@ -255,7 +360,9 @@ namespace FoxranAssist
         {
             clock.Restart();
             bool placed = act.Steps.Any(step => step.Placed || step.Path != null || step.Do == "until_change");
-            Frame frame = placed || act.On > 0 ? Find(act.On) : null;
+            Frame frame = placed || (act.On > 0 && !act.Steps.All(step => step.Blind)) ? Find(act.On) : null;
+            raised = false;
+            if (Fence != null && !act.Steps.All(step => step.Idle)) Front(null);
             for (at = 0; at < act.Steps.Count; at++)
             {
                 Step step = act.Steps[at], next = at + 1 < act.Steps.Count ? act.Steps[at + 1] : null;
@@ -277,6 +384,7 @@ namespace FoxranAssist
             switch (step.Do)
             {
                 case "move":
+                    if (Fence != null) Front(where());
                     Go(where, step.Ms);
                     break;
                 case "click":
@@ -285,26 +393,26 @@ namespace FoxranAssist
                     {
                         if (i > 0) Wait(70); else Wait(25);
                         MayTouch(Here(), frame);
-                        Hold(Inject.Button(step.Button, true), Inject.Button(step.Button, false));
+                        Hold(step.Button);
                         Wait(45);
-                        Let(Inject.Button(step.Button, false));
+                        Let("mouse " + step.Button);
                     }
                     break;
                 case "down":
                     MayTouch(Here(), frame);
-                    Hold(Inject.Button(step.Button, true), Inject.Button(step.Button, false));
+                    Hold(step.Button);
                     break;
                 case "up":
-                    Let(Inject.Button(step.Button, false));
+                    Let("mouse " + step.Button);
                     break;
                 case "drag":
                     Drag(step, frame);
                     break;
                 case "scroll":
-                    if (step.Placed || step.Part > 0) Go(where, step.Ms);
+                    if (step.Placed || step.Part > 0) { if (Fence != null) Front(where()); Go(where, step.Ms); }
                     MayTouch(Here(), frame);
                     foreach (bool across in new[] { false, true })
-                        for (int left = across ? step.Dx : step.Dy; left != 0; left -= Math.Sign(left)) { Emit(Inject.Wheel(Math.Sign(left), across)); Wait(30); }
+                        for (int left = across ? step.Dx : step.Dy; left != 0; left -= Math.Sign(left)) { Emit(Here(), Inject.Wheel(Math.Sign(left), across)); Wait(30); }
                     break;
                 case "type":
                     Type(step, frame);
@@ -312,9 +420,20 @@ namespace FoxranAssist
                 case "key":
                     MayType(frame);
                     List<int> codes = Inject.CodesOf(step.Keys);
-                    foreach (int code in codes) { Hold(Inject.Press(code, true), Inject.Press(code, false)); Wait(8); }
+                    foreach (int code in codes) { Hold("key " + code, Inject.NameOf(code), Inject.Press(code, true), Inject.Press(code, false), Fence != null); Wait(8); }
                     Wait(step.Ms);
-                    for (int i = codes.Count - 1; i >= 0; i--) Let(Inject.Press(codes[i], false));
+                    for (int i = codes.Count - 1; i >= 0; i--) Let("key " + codes[i]);
+                    break;
+                case "press":
+                    MayType(frame);
+                    Hold("scan " + step.Scan, Combo.Name(step.Scan), Inject.Scan(step.Scan, true), Inject.Scan(step.Scan, false), true);
+                    break;
+                case "release":
+                    Let("scan " + step.Scan);
+                    break;
+                case "turn":
+                    MayTouch(Here(), frame);
+                    Turn(step);
                     break;
                 case "wait":
                     Wait(step.Ms);
@@ -347,10 +466,27 @@ namespace FoxranAssist
             var walked = Stopwatch.StartNew();
             for (double t = 0; ms > 0 && t < 1; t = walked.Elapsed.TotalMilliseconds / ms)
             {
-                Emit(Inject.Move(Curve.At(from, to, t, bend)));
+                Spot at = Curve.At(from, to, t, bend);
+                bool dragging;
+                lock (gate) dragging = grip.Mouse;
+                Emit(dragging ? at : (Spot?)null, Inject.Move(at));  // 没按着鼠标时，路上经过别的窗口不要紧
                 Wait(8);
             }
-            Emit(Inject.Move(where()));  // 走的这会儿窗口可能又挪了，最后按现在的位置落下
+            to = where();  // 走的这会儿窗口可能又挪了，最后按现在的位置落下
+            Emit(to, Inject.Move(to));
+        }
+
+        /// <summary>转视角。游戏常把鼠标锁在中间反复拉回去，所以只发挪了多少，不管鼠标现在在哪。</summary>
+        void Turn(Step step)
+        {
+            var done = new Spot();
+            for (var spent = Stopwatch.StartNew(); ; Wait(8))
+            {
+                Spot due = Curve.Turned(step.Dx, step.Dy, step.Ms, spent.Elapsed.TotalMilliseconds);
+                if (due.X != done.X || due.Y != done.Y) Emit(Here(), Inject.Turn(due.X - done.X, due.Y - done.Y));
+                done = due;
+                if (due.X == step.Dx && due.Y == step.Dy) return;
+            }
         }
 
         void Drag(Step step, Frame frame)
@@ -361,17 +497,18 @@ namespace FoxranAssist
             MayTouch(path[0], frame);
             Go(() => path[0], -1);
             MayTouch(path[0], frame);
-            Hold(Inject.Button(step.Button, true), Inject.Button(step.Button, false));
+            Hold(step.Button);
             Wait(60);
             var walked = Stopwatch.StartNew();
             for (double t = 0; step.Ms > 0 && t < 1; t = walked.Elapsed.TotalMilliseconds / step.Ms)
             {
-                Emit(Inject.Move(Curve.Along(path, t * t * (3 - 2 * t))));
+                Spot at = Curve.Along(path, t * t * (3 - 2 * t));
+                Emit(at, Inject.Move(at));
                 Wait(8);
             }
-            Emit(Inject.Move(path[path.Length - 1]));
+            Emit(path[path.Length - 1], Inject.Move(path[path.Length - 1]));
             Wait(60);
-            Let(Inject.Button(step.Button, false));
+            Let("mouse " + step.Button);
         }
 
         void Type(Step step, Frame frame)
@@ -386,14 +523,14 @@ namespace FoxranAssist
                 if (letter == '\n' || letter == '\t')
                 {
                     int code = letter == '\n' ? 0x0D : 0x09;
-                    Emit(Inject.Press(code, true), Inject.Press(code, false));
+                    Emit(null, Inject.Press(code, true), Inject.Press(code, false));
                 }
                 else if (char.IsHighSurrogate(letter) && i + 1 < step.Text.Length)
                 {
                     char second = step.Text[++i];
-                    Emit(Inject.Letter(letter, true), Inject.Letter(second, true), Inject.Letter(letter, false), Inject.Letter(second, false));
+                    Emit(null, Inject.Letter(letter, true), Inject.Letter(second, true), Inject.Letter(letter, false), Inject.Letter(second, false));
                 }
-                else Emit(Inject.Letter(letter, true), Inject.Letter(letter, false));
+                else Emit(null, Inject.Letter(letter, true), Inject.Letter(letter, false));
                 count++;
                 Wait(count * gap - typed.Elapsed.TotalMilliseconds);
             }
@@ -423,6 +560,7 @@ namespace FoxranAssist
         void MayTouch(Spot at, Frame frame)
         {
             NotOurs(at);
+            if (Fence != null) { Front(at); return; }
             IntPtr top = Win.GetAncestor(Win.WindowFromPoint(at), 2);
             if (frame != null && frame.Window != 0 && !Belongs(top, new IntPtr(frame.Window)))
             {
@@ -435,15 +573,36 @@ namespace FoxranAssist
             if (Win.Above(Win.Owner(top))) throw new Wrong("那个窗口是用管理员身份开的，要对方用管理员身份重新打开协助程序才能点");
         }
 
+        /// <summary>
+        /// 只操作一个窗口的场次，动手前先看窗口在不在前面，不在就提一次，还不行就算了。
+        /// 按着东西的时候不提：半路换了窗口，说明有人在用别的，直接停下松手。
+        /// </summary>
+        void Front(Spot? at)
+        {
+            string why = Fence.Why(at);
+            if (why.Length == 0) return;
+            bool holding;
+            lock (gate) holding = grip.Count > 0;
+            if (!raised && !holding && !Fence.Gone)
+            {
+                if (Win.IsHungAppWindow(Fence.Window)) throw new Wrong("那个程序现在没有响应");
+                Wait(0);  // 刚被叫停就别再去抢前台
+                raised = true;
+                Fence.Raise();
+                for (int i = 0; i < 10 && why.Length > 0; i++) { Wait(50); why = Fence.Why(at); }
+            }
+            if (why.Length > 0) throw new Wrong(why);
+        }
+
         /// <summary>就是那个窗口，或者它弹出来的菜单、对话框。同一个程序的另一个大窗口不算。</summary>
-        static bool Belongs(IntPtr top, IntPtr wanted)
+        public static bool Belongs(IntPtr top, IntPtr wanted)
         {
             if (top == wanted || Win.GetAncestor(top, 3) == wanted) return true;
             return Win.Owner(top) == Win.Owner(wanted) && (Win.GetWindowLong(top, -16) & 0xC00000) != 0xC00000;
         }
 
         /// <summary>提到最前面。先置顶再取消，不抢键盘焦点；接下来那一下点击自然会激活它。</summary>
-        static void Raise(IntPtr window)
+        public static void Raise(IntPtr window)
         {
             const int Still = 0x0001 | 0x0002 | 0x0010;
             if (Win.IsIconic(window)) Win.ShowWindow(window, 9);
@@ -452,8 +611,9 @@ namespace FoxranAssist
             if (!always) Win.SetWindowPos(window, new IntPtr(-2), 0, 0, 0, 0, Still);
         }
 
-        static void MayType(Frame frame)
+        void MayType(Frame frame)
         {
+            if (Fence != null) { Front(null); return; }
             IntPtr front = Win.GetForegroundWindow();
             int owner = front == IntPtr.Zero ? 0 : Win.Owner(front);
             if (owner == Win.Self) throw new Wrong("最前面是协助程序自己的窗口，不能往里打字");
@@ -469,7 +629,7 @@ namespace FoxranAssist
             if (clock.ElapsedMilliseconds > Act.MostMs + 500) throw new Wrong("做了 30 秒还没做完，停下了");
         }
 
-        void Emit(params Inject.Item[] items)
+        void Put(params Inject.Item[] items)
         {
             lock (gate)
             {
@@ -478,18 +638,48 @@ namespace FoxranAssist
             }
         }
 
-        void Hold(Inject.Item down, Inject.Item up)
-        {
-            lock (gate) { Emit(down); held.Add(up); }
-        }
-
-        void Let(Inject.Item up)
+        /// <summary>
+        /// 除了松手，都从这里发。at 是鼠标要落在哪。只操作一个窗口的场次，核对和发送在同一把锁里紧挨着，中间只差几微秒；
+        /// 前台真的正好在这会儿换了，最多漏过去这一小下，下一小段再核对就会停下松手，按着不动时 Mind 也会看到。
+        /// </summary>
+        void Emit(Spot? at, params Inject.Item[] items)
         {
             lock (gate)
             {
-                Emit(up);
-                held.RemoveAll(one => one.Kind == up.Kind && (one.Kind == 0 ? one.What.Mouse.Flags == up.What.Mouse.Flags : one.What.Key.Code == up.What.Key.Code));
+                string why = Fence == null ? "" : Fence.Why(at);
+                if (why.Length > 0) throw new Wrong(why);
+                Put(items);
             }
+        }
+
+        void Hold(string button)
+        {
+            lock (gate)
+            {
+                Emit(Here(), Inject.Button(button, true));
+                grip.Add("mouse " + button, "", Inject.Button(button, false), Now, Fence != null);
+            }
+        }
+
+        /// <summary>按住一个键。和已经按着的凑成不许的组合就不按。</summary>
+        void Hold(string id, string name, Inject.Item down, Inject.Item up, bool watched)
+        {
+            lock (gate)
+            {
+                string why = Combo.Why(grip.Names.Concat(Inject.Modifiers()).Concat(new[] { name }), Fence != null);
+                if (why.Length > 0) throw new Wrong(why);
+                Emit(null, down);
+                grip.Add(id, name, up, Now, watched);
+            }
+        }
+
+        /// <summary>松手，不管窗口在不在前面都做。没按着就不用松。</summary>
+        void Let(string id)
+        {
+            long owed;
+            lock (gate) owed = grip.Owes(id, Now);
+            if (owed > 0) Wait(owed);
+            lock (gate) grip.Let(up => { Put(up); return true; }, id);
         }
     }
 
@@ -511,7 +701,6 @@ namespace FoxranAssist
         [DllImport("user32.dll")] static extern bool PostThreadMessage(int thread, int what, IntPtr a, IntPtr b);
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, int with, int key);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
-        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
 
@@ -596,7 +785,7 @@ namespace FoxranAssist
                 var one = (KeyEvent)Marshal.PtrToStructure(data, typeof(KeyEvent));
                 if (Real((one.Flags & 0x10) != 0, one.Extra))
                 {
-                    if (one.Code == 0x7B && GetAsyncKeyState(0x11) < 0 && GetAsyncKeyState(0x12) < 0) Rescue();
+                    if (one.Code == 0x7B && Win.GetAsyncKeyState(0x11) < 0 && Win.GetAsyncKeyState(0x12) < 0) Rescue();
                     Acted.Set();
                 }
             }

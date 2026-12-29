@@ -113,7 +113,7 @@ namespace FoxranAssist
         readonly byte[] link;
         readonly string sid;
         readonly Permits permits;
-        readonly Func<string, bool, CancellationToken, Task<bool>> agree;
+        readonly Func<string, bool, Aim, CancellationToken, Task<bool>> agree;
         readonly CancellationTokenSource stop = new CancellationTokenSource();
         readonly ManualResetEvent stopped = new ManualResetEvent(false);
         readonly AutoResetEvent acked = new AutoResetEvent(false);
@@ -133,21 +133,26 @@ namespace FoxranAssist
         volatile Viewer viewer;
         Hands hands;
         Guard guard;
+        Fence fence;  // 只操作一个窗口的场次才有
         int over, frames, views, listing;
-        bool agreed, agreedControl;
+        bool agreed, agreedControl, aimed;
         bool asked;  // 这一场弹窗问过
 
         public readonly string Id;
         /// <summary>界面上要显示的。State：connecting、asking、on、offline、over。Why：对方在用、点了暂停、系统在问。</summary>
         public volatile string Title = "", Status = "", State = "connecting", Why = "", Ending = "";
         public volatile bool Control;
+        /// <summary>这一场操作什么。第一次 start 就定下来，重连也不能换。</summary>
+        public volatile Aim Aim = new Aim();
+        /// <summary>那个窗口是用管理员身份开的，我们动不了，界面上要告诉对方。</summary>
+        public volatile bool NeedsAdmin;
         public bool Began { get { return agreed; } }
         public event Action Changed = delegate { };
         /// <summary>状态条挡住了要点的地方。</summary>
         public Action<Spot> Dodge = delegate { };
         public bool TheirMouse { get { Guard now = guard; return now == null || now.TheirMouse; } }
 
-        public Live(Uri server, byte[] link, string sid, string id, Permits permits, Func<string, bool, CancellationToken, Task<bool>> agree)
+        public Live(Uri server, byte[] link, string sid, string id, Permits permits, Func<string, bool, Aim, CancellationToken, Task<bool>> agree)
         {
             address = AddressOf(server);
             this.link = link;
@@ -317,6 +322,9 @@ namespace FoxranAssist
                     case "act":
                         Do(data);
                         break;
+                    case "hold":
+                        if (hands != null) hands.Heard();
+                        break;
                     case "cancel":
                         if (hands != null) hands.Cancel("取消了");
                         break;
@@ -352,6 +360,11 @@ namespace FoxranAssist
             try
             {
                 if (!agreed || permits[Permits.Picture] == Permits.Never) throw new Wrong("对方没有开放看屏幕");
+                if (Aim.One)
+                {
+                    if (window != IntPtr.Zero && window.ToInt64() != Aim.Window) throw new Wrong("这一场只能读选定的那个窗口");
+                    window = new IntPtr(Aim.Window);
+                }
                 if (window != IntPtr.Zero && Control && Why.Length == 0 && Win.IsWindow(window) && Win.IsIconic(window) && Win.Owner(window) != Win.Self) { Win.ShowWindow(window, 9); stopped.WaitOne(350); }
                 said = parts.List(window);
                 said["ok"] = true;
@@ -375,6 +388,7 @@ namespace FoxranAssist
                 Act act = Act.Parse(data);
                 Hands now = hands;
                 if (!Control || now == null) throw new Wrong("对方没有开放键盘鼠标");
+                if (Aim.One) act.OnlyOne();
                 now.Add(act);
             }
             catch (Wrong wrong) { Finished(seq, false, Math.Max(0, wrong.Step), wrong.Message); }
@@ -402,15 +416,41 @@ namespace FoxranAssist
             bool control;
             View first = null;
             string badView = "";
+            Aim wish;
             try
             {
+                // only 写得不对就整场不开，不能当成没写、变成操作整台电脑
+                wish = new Aim { Window = Pick.Any(data, "only") == null ? 0 : View.IdOf(Pick.Text(data, "only")), Game = Pick.Any(data, "game") as bool? == true };
                 Title = Clean(Pick.Text(data, "title"), 60);
                 control = Pick.Any(data, "control") as bool? == true && permits[Permits.Control] != Permits.Never;
                 try { first = View.Parse(Pick.Any(data, "view") as Dictionary<string, object>); }
                 catch (Wrong wrong) { badView = wrong.Message; }
             }
-            catch (Wrong) { return; }
+            catch (Wrong wrong) { Refuse(wrong.Message); return; }
             if (permits[Permits.Picture] == Permits.Never) { Refuse("对方没有开放看屏幕"); return; }
+            if (wish.One && !control && Pick.Any(data, "control") as bool? == true) { Refuse("对方没有开放键盘鼠标"); return; }
+            if (!aimed)
+            {
+                if (wish.One)
+                    try
+                    {
+                        fence = new Fence(new IntPtr(wish.Window));
+                        wish.App = Plain.Line(fence.App, 60, "…");
+                        wish.Title = Plain.Line(Desktop.Title(fence.Window), 80, "…");
+                        if (wish.Title.Length == 0) wish.Title = wish.App.Length > 0 ? wish.App : "没有标题的窗口";
+                    }
+                    catch (Wrong wrong) { Refuse(wrong.Message); return; }
+                Aim = wish;
+                aimed = true;
+            }
+            else if (Aim.Window != wish.Window || Aim.Game != wish.Game) { Refuse("重连以后要的和这一场定好的不一样"); return; }
+            if (control && fence != null && fence.Above)
+            {
+                NeedsAdmin = true;
+                Refuse("那个窗口是用管理员身份开的，Windows 不让普通程序操作它。要对方用管理员身份重新打开协助程序");
+                return;
+            }
+            if (fence != null) first = (first ?? new View()).Pin(Aim.Window);
             if (!agreed || (control && !agreedControl))
             {
                 string verdict = control ? permits.Together(Permits.Picture, Permits.Control) : permits[Permits.Picture];
@@ -419,7 +459,7 @@ namespace FoxranAssist
                     Show("asking");
                     bool yes = false;
                     string why = "对方没有同意，或者 60 秒内没有选择";
-                    try { yes = await agree(Title, control, stop.Token).ConfigureAwait(false); }
+                    try { yes = await agree(Title, control, Aim, stop.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) { }
                     catch (Wrong cooled) { why = cooled.Message; }  // 刚连着拒绝过，没有再问
                     if (!yes) { Refuse(why); return; }
@@ -437,6 +477,7 @@ namespace FoxranAssist
                 if (!agreed) { Refuse("对方没有开放看屏幕"); return; }
             }
             if (over != 0) return;
+            if (fence != null && fence.Gone) { Refuse("窗口已经关了"); return; }
             if (guard == null)
             {
                 guard = new Guard();
@@ -445,7 +486,7 @@ namespace FoxranAssist
             }
             // 分不清是不是对方在动，就不敢替他动
             if (control && !guard.Working) control = false;
-            if (control && hands == null) hands = new Hands { Find = history.Find, Part = parts.Find, Drift = Drift, Dodge = at => Dodge(at), Done = Finished };
+            if (control && hands == null) hands = new Hands { Fence = fence, Find = history.Find, Part = parts.Find, Drift = Drift, Dodge = at => Dodge(at), Done = Finished };
             lock (allowing) Control = control &= agreedControl;
             pauses.Secure = Win.SecureDesktop();  // 一连上就锁着屏，马上告诉服务器
             if (pauses.Secure) Why = "secure";
@@ -455,7 +496,7 @@ namespace FoxranAssist
             Dictionary<string, object> ready = Desktop.List();
             ready["t"] = "ready";
             ready["control"] = control;
-            ready["can"] = new[] { "parts" };
+            ready["can"] = new[] { "parts", "game" };
             Task ignored = Say(ready);
             if (Why.Length > 0) ignored = Say("paused", "why", Why);
             if (badView.Length > 0) ignored = Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", badView } });
@@ -515,8 +556,10 @@ namespace FoxranAssist
                 if (now - checkedAt >= 150) { pauses.Secure = Win.SecureDesktop(); checkedAt = now; }
                 string why = pauses.Why(now);
                 if (!Control && why == "user") why = "";  // 只是看，不碍事
+                if (fence != null && fence.Gone) { End("那个窗口关了", true); return; }
                 Hands doing = hands;
                 if (doing != null && why != "secure") doing.ReleaseStuck();
+                if (doing != null) doing.Mind();
                 if (why == Why) continue;
                 if (doing != null) { if (why.Length > 0) doing.Block(Reason(why)); else if (Control) doing.Unblock(); }
                 Why = why;
@@ -589,15 +632,16 @@ namespace FoxranAssist
                     first = null;
                     try
                     {
+                        if (fence != null) want.Pinned(Aim.Window);
                         var tried = new Viewer(want, ++views);
                         if (tried.Window != IntPtr.Zero && Win.IsIconic(tried.Window))
                         {
-                            if (!Control || Why.Length > 0) throw new Wrong("窗口收在任务栏里，看不到");
-                            Win.ShowWindow(tried.Window, 9);
-                            stopped.WaitOne(350);
+                            if ((!Control || Why.Length > 0) && !(starting && fence != null)) throw new Wrong("窗口收在任务栏里，看不到");
+                            if (Control && Why.Length == 0) { Win.ShowWindow(tried.Window, 9); stopped.WaitOne(350); }
                         }
                         eye.Forget();
-                        if (starting && Why == "secure") { viewer = now = tried; continue; }  // 锁着屏，等回来了从要的那块开始
+                        // 锁着屏，等回来了从要的那块开始；只看一个窗口的，抓不到也不能换成看整个屏幕
+                        if (starting && (Why == "secure" || fence != null)) { viewer = now = tried; continue; }
                         if (!tried.Grab(eye)) { if (starting) throw new Wrong(""); throw new Wrong("现在抓不到那块画面"); }
                         viewer = now = tried;
                         fresh = seen = true;
@@ -609,6 +653,7 @@ namespace FoxranAssist
                     catch (Wrong wrong)
                     {
                         if (wrong.Message.Length > 0) Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", wrong.Message } });
+                        if (now == null && fence != null) { End("那个窗口关了", true); return; }
                         if (now == null) viewer = now = new Viewer(new View { Fps = want.Fps, Max = want.Max, Quality = want.Quality }, ++views);  // 一开始就没有能看的，先看主屏
                     }
                 }

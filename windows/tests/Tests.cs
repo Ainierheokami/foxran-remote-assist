@@ -23,7 +23,7 @@ namespace FoxranAssist
         public Task<bool> AllowFolder(Op op, string folder, CancellationToken stop) { Note("folder:" + folder); return Task.FromResult(!folder.EndsWith("secret")); }
         public Task<byte[]> Screenshot(Op op, View view, CancellationToken stop) { Note("shot:" + view.Mode); return Task.FromResult(Tests.Demo()); }
         public Task<bool> AllowList(Op op, CancellationToken stop) { Note("list"); return Task.FromResult(true); }
-        public Task<bool> AllowLive(string title, bool control, CancellationToken stop) { Note("live:" + control); return Task.FromResult(!title.Contains("拒绝")); }
+        public Task<bool> AllowLive(string title, bool control, Aim aim, CancellationToken stop) { Note("live:" + control + (aim.One ? ":" + aim.Title : "")); return Task.FromResult(!title.Contains("拒绝")); }
         public Task<Dictionary<string, string>> Grant(Op op, string[] want, CancellationToken stop)
         {
             Note("grant:" + string.Join("+", want));
@@ -54,6 +54,7 @@ namespace FoxranAssist
             }
             Units();
             Wire();
+            OneWindow();
             Guards();
             try { Sealed(); } catch (Exception odd) { Check(false, "加密 " + odd.GetType().FullName + " " + odd.HResult.ToString("x") + " " + odd.StackTrace); }
             Shots(args[1]);
@@ -88,6 +89,63 @@ namespace FoxranAssist
         static string Fails(Action act) { try { act(); } catch (Wrong wrong) { return wrong.Step + wrong.Message; } return ""; }
 
         static Act Steps(string steps) { return Act.Parse(J("{'seq':1,'on':1,'steps':[" + steps + "]}")); }
+
+        /// <summary>只操作一个窗口的场次：哪些键不许、什么时候该松手、画面固定、转视角怎么拆。</summary>
+        static void OneWindow()
+        {
+            Act act = Steps("{'do':'press','scan':17},{'do':'release','scan':57416},{'do':'turn','dx':300,'dy':-20,'ms':120},{'do':'turn','dx':99999,'dy':0,'ms':99999},{'do':'wait'}");
+            Check(act.Steps[0].Scan == 17 && act.Steps[1].Scan == 0xE048 && act.Steps[2].Dx == 300 && act.Steps[2].Dy == -20 && act.Steps[2].Ms == 120 && act.Steps[3].Dx == 10000 && act.Steps[3].Ms == 5000 && act.Steps.All(step => step.Blind), "按键、转视角");
+            // Win、睡眠、关机、计算器、截图，不是整数，超出范围
+            foreach (string scan in new[] { "0", "-1", "128", "84", "17.5", "'17'", "57435", "57436", "57439", "57438", "57377", "57399", "57344", "61457" })
+                Check(Fails(() => Steps("{'do':'wait','ms':1},{'do':'press','scan':" + scan + "}")).StartsWith("1"), "不给按的扫描码 " + scan);
+            foreach (string wrong in new[] { "{'do':'press'}", "{'do':'turn'}", "{'do':'turn','dx':0,'dy':0}", "{'do':'turn','dx':'a'}" }) Check(Fails(() => Steps(wrong)).StartsWith("0"), "不对的动作 " + wrong);
+
+            Func<bool, string[], bool> can = (one, keys) => Combo.Why(keys, one).Length == 0;
+            foreach (string keys in new[] { "win", "win+d", "alt+tab", "alt+shift+tab", "alt+f4", "ctrl+esc", "ctrl+shift+esc", "alt+esc" }) Check(!can(true, keys.Split('+')) && can(false, keys.Split('+')), "只操作一个窗口时不许 " + keys);
+            foreach (string keys in new[] { "win+l", "ctrl+alt+delete", "ctrl+alt+f12" }) Check(!can(true, keys.Split('+')) && !can(false, keys.Split('+')), "什么时候都不许 " + keys);
+            foreach (string keys in new[] { "alt", "tab", "esc", "f4", "ctrl+c", "shift+w", "alt+enter", "ctrl+shift+f12" }) Check(can(true, keys.Split('+')), "可以按 " + keys);
+            Check(Combo.Why(new[] { Combo.Name(0xE038), Combo.Name(0x0F) }, true).Length > 0 && Combo.Why(new[] { Combo.Name(0x1D), Combo.Name(0x38), Combo.Name(0xE053) }, false).Length > 0 && Combo.Why(new[] { Combo.Name(0x11), Combo.Name(0x1E) }, true).Length == 0, "分开按下凑出来的也算");
+            Check(Inject.NameOf(0x73) == "f4" && Inject.NameOf(0x4C) == "l" && Inject.NameOf(0x5B) == "win" && Inject.NameOf(0x1B) == "esc" && Inject.NameOf(0x12) == "alt", "键号换回键名");
+            Check(Fails(() => Steps("{'do':'click'},{'do':'type','text':'a'}").OnlyOne()).StartsWith("1") && Fails(() => Steps("{'do':'key','keys':['win']}").OnlyOne()).StartsWith("0") && Fails(() => Steps("{'do':'key','keys':['alt','f4']}").OnlyOne()).StartsWith("0") && Fails(() => Steps("{'do':'key','keys':['m']},{'do':'press','scan':56}").OnlyOne()) == "", "不许打字、不许切走");
+
+            // 按着的东西
+            var grip = new Grip<string>();
+            var let = new List<string>();
+            grip.Heard(1000);
+            grip.Add("scan 17", "scan17", "松W", 5000, true);
+            grip.Add("scan 17", "scan17", "松W", 6000, true);
+            grip.Add("mouse left", "", "松左键", 5010, false);
+            Check(grip.Count == 2 && grip.Mouse && grip.Owes("scan 17", 5000) == 31 && grip.Owes("scan 17", 5031) == 0 && grip.Owes("没按", 0) == 0, "至少按 30 毫秒，重复按不重算");
+            Check(!grip.Silent(7999) && grip.Silent(8000), "按下 3 秒没声音就该松");
+            grip.Heard(7900);
+            Check(!grip.Silent(10899) && grip.Silent(10900), "说一声还在就再等 3 秒");
+            grip.Let(up => false);
+            Check(grip.Count == 2, "没发出去的留着");
+            grip.Let(up => { let.Add(up); return true; });
+            Check(grip.Count == 0 && string.Join(",", let) == "松左键,松W" && !grip.Silent(99999), "后按的先松");
+            grip.Add("mouse left", "", "松左键", 0, false);
+            Check(!grip.Silent(99999), "操作整台电脑时按住的鼠标可以一直按着");
+            grip.Let(up => true, "scan 17");
+            Check(grip.Mouse, "只松说的那个");
+
+            // 画面
+            foreach (string fine in new[] { "{'fps':5}", "{'mode':'window','window':'0x50A2','max':800}" })
+            {
+                View view = View.Parse(J(fine)).Pinned(0x50a2);
+                Check(view.Mode == "window" && view.Window == 0x50a2, "只换画质 " + fine);
+            }
+            foreach (string wrong in new[] { "{'mode':'screen'}", "{'mode':'window','window':'0x1'}", "{'mode':'cursor'}" }) Check(Fails(() => View.Parse(J(wrong)).Pinned(0x50a2)).Length > 0, "不能看别处 " + wrong);
+
+            // 转视角：分小段，加起来一点不差
+            int x = 0, y = 0, most = 0;
+            for (double spent = 0; spent < 128; spent += 8)
+            {
+                Spot due = Curve.Turned(301, -20, 120, spent);
+                most = Math.Max(most, due.X - x);
+                x = due.X; y = due.Y;
+            }
+            Check(x == 301 && y == -20 && most <= 21 && Curve.Turned(50, 5, 0, 0).X == 50, "转视角拆成小段 " + most);
+        }
 
         /// <summary>协议里不碰桌面的部分。</summary>
         static unsafe void Wire()
@@ -509,7 +567,7 @@ namespace FoxranAssist
             foreach (bool control in new[] { true, false })
                 using (var stop = new CancellationTokenSource())
                 {
-                    Task<bool> one = window.AllowLive("帮你把打印机设成默认", control, stop.Token);
+                    Task<bool> one = window.AllowLive("帮你把打印机设成默认", control, new Aim(), stop.Token);
                     Snap(window, folder, control ? "7-live-control" : "7-live-look");
                     string words = Words(Shown(window));
                     Check(words.Contains(control ? "看屏幕和键盘鼠标都不用再问我" : "看屏幕都不用再问我"), "能勾以后不问");
@@ -518,6 +576,25 @@ namespace FoxranAssist
                     Pump(300);
                     Check(one.IsCompleted && !one.Result, "实时操控结束时当拒绝");
                 }
+            var game = new Aim { Window = 0x50a2, Title = "星穹铁道", App = "StarRail.exe", Game = true };
+            using (var stop = new CancellationTokenSource())
+            {
+                Task<bool> one = window.AllowLive("清体力", true, game, stop.Token);
+                Snap(window, folder, "7-live-game");
+                string words = Words(Shown(window));
+                Check(words.Contains("让对方操作这个窗口吗") && words.Contains("星穹铁道") && words.Contains("StarRail.exe") && words.Contains("只能动这一个窗口") && words.Contains("账号可能被处罚") && !words.Contains("整台电脑"), "只操作一个窗口：写明是哪个、游戏有风险");
+                stop.Cancel();
+                Pump(300);
+                Check(one.IsCompleted && !one.Result, "操作窗口结束时当拒绝");
+            }
+            window.TellAdmin(game);
+            Snap(window, folder, "7-live-admin");
+            Check(Words(Shown(window)).Contains("用管理员身份开的"), "管理员开的窗口要告诉对方怎么办");
+            Inside(Shown(window)).OfType<System.Windows.Controls.Button>().First(one => (one.Content as string) == "知道了").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump(300);
+            window.TellAdmin(game);
+            Pump(300);
+            Check(window.Asked == null, "同一个程序只说一次");
             using (var stop = new CancellationTokenSource())
             {
                 var want = new Op { Kind = "request", Title = "请你放开几项权限", Reason = "要改打印机设置，得运行命令，还要点几下设置窗口", Impact = "" };
@@ -529,7 +606,7 @@ namespace FoxranAssist
             }
             using (var stop = new CancellationTokenSource())
             {
-                Task<bool> one = window.AllowList(new Op { Reason = "找找打印机设置窗口" }, stop.Token), two = window.AllowLive("第二个", true, stop.Token);
+                Task<bool> one = window.AllowList(new Op { Reason = "找找打印机设置窗口" }, stop.Token), two = window.AllowLive("第二个", true, new Aim(), stop.Token);
                 Snap(window, folder, "9-windows");
                 stop.Cancel();
                 Pump(300);

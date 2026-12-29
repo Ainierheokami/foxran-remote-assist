@@ -665,6 +665,69 @@ async def watching(ui, assist):
     await change("看屏幕：每次问我", "键盘鼠标：不允许")
 
 
+async def one_window(ui, assist):
+    """只操作一个窗口的场次。看不见的桌面上它到不了最前面，正好看程序肯不肯停：一个键都不该发出去。"""
+    ask, zero = "让对方操作这个窗口吗？", {"n": 0}
+
+    def begin(only, **more):
+        assist.begin(**{"only": only, "game": True, "title": "清体力", "view": {"mode": "screen", "fps": 5}, **more})
+
+    handle = await ui.do("open 小\\u202e游戏")
+    begin(handle)
+    check("键盘鼠标" in (await assist.heard("refused"))["text"], "键盘鼠标不允许，只操作一个窗口的也直接回绝")
+    await ui.do("gone " + ask)
+    await ui.do("click 更改权限")
+    await ui.do("pick 键盘鼠标：每次问我")
+    await ui.do("click 确定")
+    for wrong in ("0x1", "50a2", "", 5):
+        begin(wrong)
+        check((await assist.heard("refused"))["text"] != "", f"窗口编号不对 {wrong!r}，整场不开，不会变成操作整台电脑")
+    await ui.do("gone 让对方操作你的电脑吗？")
+    begin(handle)
+    await ui.do("find " + ask)
+    await ui.do("find 窗口：小游戏")
+    await ui.do("find 程序：AssistTests.exe")
+    await ui.do("find 多数游戏不允许自动操作或代打，账号可能被处罚，自己决定")
+    await ui.do("click 同意")
+    ready = await assist.heard("ready")
+    check(ready["control"] is True and "game" in ready["can"], "同意了就能操作，说自己会操作游戏")
+    await ui.do("find 对方正在操作「小游戏」")
+    await ui.do("find 多数游戏不许自动操作或代打，账号可能被处罚")
+    await ui.do("small x")
+    for what, step in (("打字", {"do": "type", "text": "a"}), ("Win 键", {"do": "key", "keys": ["win"]}), ("Alt+Tab", {"do": "key", "keys": ["alt", "tab"]}), ("Win 的扫描码", {"do": "press", "scan": 0xE05B})):
+        got = await assist.act({"do": "wait", "ms": 1}, step, on=zero)
+        check(not got["ok"] and got["step"] == 1, f"只操作一个窗口：不许{what}（{got.get('text')}）")
+    got = await assist.act({"do": "press", "scan": 17}, on=zero)
+    check(not got["ok"] and ("最前面" in got["text"] or "不让操作" in got["text"]), f"窗口不在最前面就不按：{got.get('text')}")
+    got = await assist.act({"do": "turn", "dx": 100, "dy": 0, "ms": 100}, on=zero)
+    check(not got["ok"], f"也不转视角：{got.get('text')}")
+    check((await assist.act({"do": "release", "scan": 17}, {"do": "up"}, on=zero))["ok"], "松手什么时候都行")
+    await assist.send("parts", window="0x1")
+    check(not (await assist.heard("parts"))["ok"], "别的窗口里的文字读不到")
+    await assist.send("hold")
+    await assist.send("view", view={"mode": "screen"})
+    check("选定" in (await assist.heard("view", ok=False))["text"], "画面不能换成整个屏幕")
+    old = assist.start
+    assist.start = {**old, "only": None}  # 重连时想换成整台电脑
+    assist.ws._req.transport.abort()
+    check("不一样" in (await assist.heard("refused", 15))["text"], "重连以后不能换成别的")
+    assist.start = old
+    await asyncio.sleep(2.5)
+    await ui.do("gone 让对方操作你的电脑吗？")
+
+    begin(handle, game=False)
+    await ui.do("find " + ask)
+    await ui.do("gone 多数游戏不允许自动操作或代打，账号可能被处罚，自己决定")
+    await ui.do("click 同意")
+    await assist.heard("ready")
+    await ui.do("shut x")
+    check("关了" in (await assist.heard("bye", 5))["text"], "窗口关了，这一场就结束")
+    await asyncio.sleep(2.5)
+    await ui.do("click 更改权限")
+    await ui.do("pick 键盘鼠标：不允许")
+    await ui.do("click 确定")
+
+
 async def window(out, work):
     # 装成“下载”文件夹：旁边放一堆和系统同名的 DLL，看程序会不会用上
     folder = work.parent / "下载"
@@ -733,6 +796,7 @@ async def window(out, work):
         await asyncio.sleep(0.7)
         check(assist.allow["run"] == "always", "勾了以后服务器也知道")
         await watching(ui, assist)
+        await one_window(ui, assist)
         await ui.do("click 更改权限")
         await ui.do("picked 运行命令：直接允许")
         await ui.do("pick 运行命令：每次问我")
@@ -783,6 +847,104 @@ def pixel(head, x, y):
 
 async def poke(out, *args):
     return await (await asyncio.create_subprocess_exec(str(out / "AssistTests.exe"), "poke", *map(str, args))).wait()
+
+
+async def playing(out, ui, assist, target, handle):
+    """只操作一个窗口，真的按键、转视角、抢前台。会占用鼠标键盘，只在没人用的机器上跑。"""
+    zero = {"n": 0}
+
+    async def since():
+        start = len(target.lines)
+        await target.tell("nothing")
+        await target.wait("did", start)
+        return len(target.lines)
+
+    def when(line):
+        return float(line.split()[1])
+
+    await ui.do("click 更改权限")
+    await ui.do("pick 键盘鼠标：每次问我")
+    await ui.do("click 确定")
+    assist.begin(only=handle, game=True, title="清体力", view={"fps": 10})
+    await ui.do("find 让对方操作这个窗口吗？")
+    await ui.do("click 同意")
+    check((await assist.heard("ready"))["control"], "只操作测试窗口")
+    head = await assist.frame(0)
+    now = next(one for one in (await listing(assist))["windows"] if one["id"] == handle)
+    check(head["rect"] == now["rect"], "画面就是那个窗口")
+
+    mark = await since()
+    got = await assist.act({"do": "press", "scan": 17}, {"do": "release", "scan": 17}, {"do": "press", "scan": 0xE048}, {"do": "release", "scan": 0xE048}, on=zero)
+    lines = [await target.wait("key", mark), await target.wait("loose", mark)]
+    check(got["ok"] and lines[0].endswith(" W") and when(lines[1]) - when(lines[0]) >= 25, f"按扫描码按下松开，太短的补够：{got} {lines}")
+    check(any(one.startswith("key") and one.endswith(" Up") for one in target.lines[mark:]), "方向键")
+
+    mark = await since()
+    await assist.act({"do": "press", "scan": 17}, on=zero)
+    held = when(await target.wait("key", mark))
+    for _ in range(4):
+        await asyncio.sleep(1)
+        await assist.send("hold")
+    await since()
+    check(not any(one.startswith("loose") for one in target.lines[mark:]), "一直说还在，就一直按着")
+    loose = when(await target.wait("loose", mark, 6))
+    check(6500 < loose - held < 8000, f"3 秒没声音就松开：按了 {loose - held:.0f} ms")
+
+    mark = await since()
+    got = await assist.act({"do": "press", "scan": 56}, {"do": "press", "scan": 62}, on=zero)
+    await target.wait("loose", mark)
+    check(not got["ok"] and got["step"] == 1 and "Alt+F4" in got["text"], f"分开按也凑不出 Alt+F4，已经按下的松开：{got}")
+    await assist.act({"do": "press", "scan": 29}, on=zero)
+    got = await assist.act({"do": "key", "keys": ["esc"]}, on=zero)
+    check(not got["ok"] and "Esc" in got["text"], f"上一串按着 Ctrl，这一串不能按 Esc：{got}")
+
+    # 转视角：窗口像游戏那样把鼠标反复拉回中间，不能误判成主人动了
+    await target.tell("lock on")
+    assist.said.clear()
+    mark = await since()
+    got = await assist.act({"do": "turn", "dx": 400, "dy": -80, "ms": 1000}, on=zero)
+    await asyncio.sleep(0.3)
+    await target.tell("turned")
+    x, y, turns = map(int, (await target.wait("turned", mark)).split()[-3:])
+    check(got["ok"] and x > 50 and y < 0 and turns >= 55, f"转视角：窗口收到 {x},{y}，分了 {turns} 次（开着鼠标加速时数会不一样）")
+    check(not any(one["t"] == "paused" for one in assist.said), "鼠标被拉回去不算主人动了")
+    await target.tell("lock off")
+
+    other = await Program.open(out / "AssistTests.exe", "target", "另一个窗口")
+    try:
+        await other.wait("ready", seconds=20)
+        await other.tell("at 1050 180")
+        # 转到一半、按着键的时候前台被抢走
+        await assist.act({"do": "press", "scan": 17}, on=zero)
+        seq = await assist.act({"do": "turn", "dx": 100, "dy": 0, "ms": 2500}, on=zero, wait=False)
+        await asyncio.sleep(0.4)
+        await other.tell("front")
+        got = await assist.heard("done", 2, seq=seq)
+        check(not got["ok"] and "最前面" in got["text"], f"转到一半前台被抢走，马上停：{got}")
+        await other.tell("nothing")
+        await asyncio.sleep(0.2)
+        mark, there = await since(), len(other.lines)
+        got = await assist.act({"do": "press", "scan": 30}, {"do": "release", "scan": 30}, on=zero)
+        await asyncio.sleep(0.2)
+        check(got["ok"] and any(one.startswith("key") and one.endswith(" A") for one in target.lines[mark:]) and not any(one.startswith("key") for one in other.lines[there:]), f"下一串先把窗口提到前面，键进的是它：{got}")
+        # 拖到一半被盖住
+        for line in ("at 200 180", "color Red"):
+            await other.tell(line)
+        await asyncio.sleep(0.3)
+        head = await assist.frame(image=False)
+        w, h = head["w"], head["h"]
+        seq = await assist.act({"do": "drag", "path": [[w * 0.2, h * 0.6], [w * 0.6, h * 0.6]], "ms": 2500}, on=head, wait=False)
+        await asyncio.sleep(1.2)
+        await other.tell("top on")
+        got = await assist.heard("done", 4, seq=seq)
+        check(not got["ok"], f"拖到一半被别的窗口盖住，停下松手：{got}")
+        got = await assist.act({"do": "click", "x": w * 0.4, "y": h * 0.6}, on=head)
+        check(not got["ok"] and not any(one.startswith("down") for one in other.lines), f"一直盖着的就不点，也不会点到它上面：{got}")
+    finally:
+        await other.close()
+    await target.tell("quit")
+    check("关了" in (await assist.heard("bye", 5))["text"], "窗口关了就结束")
+    await asyncio.sleep(3)
 
 
 async def live(out, shots):
@@ -1205,6 +1367,7 @@ async def live(out, shots):
         check(head["rect"] == now["rect"], f"回来后接着看原来要的那个窗口 {head['rect']}")
         await assist.send("stop", reason="做完了")
         await asyncio.sleep(3)
+        await playing(out, ui, assist, target, handle)
         await ui.do("gone Foxran 远程协助状态条")
         await ui.do("click 断开连接")
         await ui.do("find 协助已结束")
@@ -1250,7 +1413,7 @@ async def main(out, desktop):
             shots = Path("shots").resolve()
             shots.mkdir(exist_ok=True)
             try:
-                await asyncio.wait_for(live(out, shots), 480)
+                await asyncio.wait_for(live(out, shots), 600)
             except Exception as error:  # 后面的做不下去了，前面的结果还要看
                 traceback.print_exc()
                 check(False, f"实时操控没走完：{type(error).__name__} {error}")

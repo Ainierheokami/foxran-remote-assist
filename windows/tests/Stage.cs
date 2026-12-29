@@ -27,6 +27,25 @@ namespace FoxranAssist
         static extern bool CreateProcess(string file, string command, IntPtr a, IntPtr b, bool inherit, int flags, IntPtr environment, string folder, ref Startup startup, out Started started);
 
         static int id;
+        static IntPtr desktop;
+        static WinForms.Form extra;
+
+        /// <summary>在同一个桌面上开一个普通窗口，给「只操作一个窗口」用。返回它的编号。</summary>
+        static string Open(string title)
+        {
+            var ready = new ManualResetEvent(false);
+            string handle = "";
+            var thread = new Thread(delegate() {
+                if (desktop != IntPtr.Zero && !SetThreadDesktop(desktop)) { handle = "换不了桌面 " + Marshal.GetLastWin32Error(); ready.Set(); return; }
+                extra = new WinForms.Form { Text = title, StartPosition = WinForms.FormStartPosition.Manual, Location = new Point(80, 80), ClientSize = new Size(500, 300) };
+                extra.Shown += delegate { handle = "0x" + extra.Handle.ToInt64().ToString("x"); ready.Set(); };
+                WinForms.Application.Run(extra);
+            }) { IsBackground = true };
+            thread.SetApartmentState(ApartmentState.MTA);  // 单线程的那种一开始就带着一个窗口，换不了桌面
+            thread.Start();
+            if (!ready.WaitOne(8000) || !handle.StartsWith("0x")) throw new Exception("测试窗口没开出来 " + handle);
+            return handle;
+        }
 
         static AutomationElement Find(string name, double seconds = 20)
         {
@@ -99,6 +118,8 @@ namespace FoxranAssist
                         throw new Exception("弹窗位置不对 " + edges.Left + " " + edges.Top + " " + edges.Right + " " + edges.Bottom + "，屏幕 " + area);
                     break;
                 case "close": ((WindowPattern)Must(name).GetCurrentPattern(WindowPattern.Pattern)).Close(); break;
+                case "open": return Open(name.Replace("\\u202e", "\u202e"));
+                case "shut": extra.Invoke(new Action(extra.Close)); break;
                 case "exit": if (!System.Diagnostics.Process.GetProcessById(id).WaitForExit(8000)) throw new Exception("程序没退出"); break;
                 default: throw new Exception("不会 " + verb);
             }
@@ -115,7 +136,7 @@ namespace FoxranAssist
                     var startup = new Startup { size = Marshal.SizeOf(typeof(Startup)) };
                     if (hidden)
                     {
-                        IntPtr desktop = CreateDesktop("FoxranAssistTest", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+                        desktop = CreateDesktop("FoxranAssistTest", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
                         if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop)) throw new Exception("开不了测试桌面 " + Marshal.GetLastWin32Error());
                         startup.desktop = "FoxranAssistTest";
                     }
@@ -154,7 +175,8 @@ namespace FoxranAssist
         readonly WinForms.Timer timer = new WinForms.Timer { Interval = 15 };
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         int tick, painted;
-        bool moving;
+        bool moving, locked;
+        int turnedX, turnedY, turns;
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
         [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(int flags, bool inherit, uint access);
@@ -188,7 +210,16 @@ namespace FoxranAssist
                 one.MouseDoubleClick += (sender, e) => Tell("double", e.Button.ToString());
                 one.MouseWheel += (sender, e) => { ((WinForms.HandledMouseEventArgs)e).Handled = true; Tell("wheel", e.Delta.ToString()); };  // 不往外层再传一遍
             }
+            // 像游戏那样把鼠标锁在中间：每次挪开都记下挪了多少，再拉回去
+            pad.MouseMove += delegate {
+                if (!locked) return;
+                Point middle = pad.PointToScreen(new Point(pad.Width / 2, pad.Height / 2)), at = WinForms.Cursor.Position;
+                if (at == middle) return;
+                turnedX += at.X - middle.X; turnedY += at.Y - middle.Y; turns++;
+                WinForms.Cursor.Position = middle;
+            };
             KeyPreview = true;
+            KeyUp += (sender, e) => { Tell("loose", e.KeyCode.ToString()); e.Handled |= e.KeyCode == WinForms.Keys.Menu; };  // 单按一下 Alt 会进菜单，后面的键就收不到了
             KeyDown += (sender, e) => Tell("key", e.KeyData.ToString().Replace(" ", ""));
             light.Click += delegate {
                 var later = new WinForms.Timer { Interval = 400 };
@@ -225,6 +256,13 @@ namespace FoxranAssist
                 case "caret": box.Controls.Add(new WinForms.Panel { Left = 200, Top = 50, Width = 1, Height = 16, BackColor = Color.Black }); break;
                 case "restore": WindowState = WinForms.FormWindowState.Normal; break;
                 case "form": Controls.AddRange(new WinForms.Control[] { tick1, secret, gray, paper }); break;  // 读控件用的，别的测试不要
+                case "lock":
+                    locked = part[1] == "on";
+                    turnedX = turnedY = turns = 0;
+                    if (locked) WinForms.Cursor.Position = pad.PointToScreen(new Point(pad.Width / 2, pad.Height / 2));
+                    break;
+                case "turned": Tell("turned", turnedX + " " + turnedY + " " + turns); return;
+                case "front": Inject.Send(Inject.Mark, new Inject.Item()); Win.SetForegroundWindow(Handle); break;  // 自己跳到最前面，不算人动的
                 case "clear": box.Text = ""; box.Controls.Clear(); break;
                 case "reset": light.BackColor = Color.LightGray; light.Text = "没点"; break;
                 case "badge": badge.Visible = part[1] == "on"; break;

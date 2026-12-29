@@ -543,7 +543,7 @@ namespace FoxranAssist
             Live live = session.Live;
             string state = live == null ? "" : live.State;
             bool on = state == "on", broken = state == "offline" && live.Began;  // 断了会自己接着看，不再问，所以也要能停
-            seen.Text = on ? (live.Control ? "对方正在看你的屏幕，也能操作" : "对方正在看你的屏幕") : broken ? "画面断了，正在重连" : "对方没在看你的屏幕";
+            seen.Text = on ? (live.Aim.One ? (live.Control ? "对方正在操作" : "对方正在看") + live.Aim.Name : live.Control ? "对方正在看你的屏幕，也能操作" : "对方正在看你的屏幕") : broken ? "画面断了，正在重连" : "对方没在看你的屏幕";
             eye.Fill = on || broken ? Amber : Line;
             unshare.Visibility = on || broken ? Visibility.Visible : Visibility.Collapsed;
             log.Children.Clear();
@@ -767,13 +767,18 @@ namespace FoxranAssist
             return OnScreen(() => Ask(delegate(Panel stack) { FillAsk(stack, "让对方看看你开着哪些窗口吗？", new[] { "对方说的原因：", op.Reason }, new[] { "影响：", "对方会看到每个窗口的标题，看不到里面的内容" }); }, "拒绝", "同意", AskSeconds, stop, new[] { Permits.Picture }, "这次协助里，看屏幕都不用再问我"));
         }
 
-        public Task<bool> AllowLive(string title, bool control, CancellationToken stop)
+        public Task<bool> AllowLive(string title, bool control, Aim aim, CancellationToken stop)
         {
             return OnScreen(() => Ask(delegate(Panel stack) {
-                FillAsk(stack, control ? "让对方操作你的电脑吗？" : "让对方实时看你的屏幕吗？", new[] { "对方说要做：", title }, new[] { "影响：", control ? "等于把整台电脑交给对方：看得到屏幕，能用你的鼠标键盘做任何事" : "对方能一直看到你的屏幕，不能操作。画面会传到协助人的服务器，协助人和 TA 的程序都能看" });
+                if (aim.One)
+                    // 窗口和程序是自己查的，放前面
+                    FillAsk(stack, control ? "让对方操作这个窗口吗？" : "让对方看这个窗口吗？", new[] { "窗口：", aim.Title }, new[] { "程序：", aim.App.Length > 0 ? aim.App : "查不到" }, new[] { "对方说要做：", title },
+                        new[] { "影响：", (control ? "只能动这一个窗口，你一动鼠标键盘就停手。" : "只能看，不能操作。") + "画面只拍这个窗口；对方还能看到开着哪些窗口的标题" });
+                else FillAsk(stack, control ? "让对方操作你的电脑吗？" : "让对方实时看你的屏幕吗？", new[] { "对方说要做：", title }, new[] { "影响：", control ? "等于把整台电脑交给对方：看得到屏幕，能用你的鼠标键盘做任何事" : "对方能一直看到你的屏幕，不能操作。画面会传到协助人的服务器，协助人和 TA 的程序都能看" });
+                if (aim.Game && control) stack.Children.Add(Say("多数游戏不允许自动操作或代打，账号可能被处罚，自己决定", 13, Amber, true, 10));
                 // 存不存是那边的事，这个程序管不到，不能替对方保证
                 if (!control) stack.Children.Add(Say("画面到了对方那边会不会被存下来，这个程序管不到", 13, Amber, false, 10));
-                stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者" + (control ? "点屏幕上方的「停止」" : "把鼠标移到屏幕上方的小条上点「停止」") + "，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
+                stack.Children.Add(Say((control && !aim.One ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者" + (control ? "点屏幕上方的「停止」" : "把鼠标移到屏幕上方的小条上点「停止」") + "，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
             }, "拒绝", "同意", AskSeconds, stop, control ? new[] { Permits.Picture, Permits.Control } : new[] { Permits.Picture }, control ? "这次协助里，看屏幕和键盘鼠标都不用再问我" : "这次协助里，看屏幕都不用再问我"));
         }
 
@@ -795,7 +800,9 @@ namespace FoxranAssist
         /// <summary>开始实时操控：上面出现状态条，这个窗口收到任务栏去，不挡着。只是看的，窗口不动。</summary>
         void Follow(Live live)
         {
+            bool told = false;
             Action look = delegate {
+                if (live.NeedsAdmin && !told) { told = true; TellAdmin(live.Aim); }
                 if (live.State == "over")
                 {
                     if (island == null || island.Live != live) return;
@@ -819,6 +826,20 @@ namespace FoxranAssist
             };
             live.Changed += delegate { Dispatcher.BeginInvoke(look); };
             look();
+        }
+
+        readonly HashSet<string> toldAdmin = new HashSet<string>();
+
+        /// <summary>对方要操作的窗口是用管理员身份开的，已经回绝了。告诉客户怎么办；同一个程序只说一次，免得对面反复要就反复弹。</summary>
+        public async void TellAdmin(Aim aim)
+        {
+            if (session == null || !toldAdmin.Add(aim.App)) return;
+            bool leave = await OnScreen(() => Ask(delegate(Panel stack) {
+                FillAsk(stack, "对方操作不了这个窗口", new[] { "窗口：", aim.Title }, new[] { "程序：", aim.App.Length > 0 ? aim.App : "查不到" },
+                    new[] { "原因：", "它是用管理员身份开的，Windows 不让这个程序往里点" });
+                stack.Children.Add(Say("想让对方操作它，就断开连接，向对方要一个新的配对码，在同意页点「用管理员身份重新打开」", 13, Of("#3F3F46"), false, 12));
+            }, "知道了", "断开连接", AskSeconds, session.Stopping));
+            if (leave) Leave("你断开了连接");
         }
 
         /// <summary>标题由这边写。lines 是一行行的「说明、内容」，内容空的不显示；服务器给的话都标明是对方说的。</summary>
