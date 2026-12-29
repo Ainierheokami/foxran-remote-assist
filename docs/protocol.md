@@ -49,6 +49,7 @@
 {"t": "act", "seq": 12, "on": 340, "steps": [ … ]}
 {"t": "cancel"}
 {"t": "windows"}
+{"t": "parts", "window": "0x50a2"}
 {"t": "status", "text": "正在找打印机设置"}
 {"t": "ack", "n": 340}
 {"t": "stop", "reason": "做完了"}
@@ -64,7 +65,7 @@
 
 ```json
 {"t": "hello", "token": "...", "id": "..."}
-{"t": "ready", "control": true, "screens": […], "windows": […]}
+{"t": "ready", "control": true, "can": ["parts"], "screens": […], "windows": […]}
 {"t": "refused", "text": "对方没有同意"}
 {"t": "done", "seq": 12, "ok": true, "at": 1766999999123}
 {"t": "done", "seq": 12, "ok": false, "step": 2, "text": "窗口已经关了"}
@@ -73,6 +74,8 @@
 {"t": "view", "ok": true, "n": 341}
 {"t": "view", "ok": false, "text": "没有这个窗口"}
 {"t": "windows", "screens": […], "windows": […]}
+{"t": "parts", "ok": true, "window": "0x50a2", "title": "打印机", "more": false, "parts": [{"n": 12, "type": "button", "name": "确定", "rect": [x, y, w, h]}]}
+{"t": "parts", "ok": false, "text": "那个程序现在没有响应"}
 {"t": "bye", "text": "对方停止了操控"}
 ```
 
@@ -121,6 +124,8 @@
 | `{"do": "wait", "ms": 300}` | 最多 5000 |
 | `{"do": "until_change", "rect": [x, y, w, h], "ms": 3000}` | 等那块画面变了再往下 |
 
+`click`、`move`、`scroll` 可以用 `"part": 12` 代替 x、y：点 `parts` 里的 12 号控件。客户端做的那一刻再问一次它在哪，窗口挪了、挡住了都不会点歪；控件没了、滚出去了、是灰的就回 `ok: false`。整条 act 都不用坐标时 `on` 写 0。
+
 一个 act 最多 200 步、总共最多 30 秒。客户端以不低于 60 次每秒的节奏插值移动。
 
 ### 细则
@@ -135,6 +140,15 @@
 - 窗口标题也可能有隐私：`windows` 这个 op 在 screenshot 是 ask 时照样问。`request` 里全选不允许就回 refused。
 - 状态条压着要点的地方时回 `ok: false` 并自己让开，再点一次就行。
 - 画面没变但鼠标动了，也可以发 `same: true` 的头，不超过 fps。
+
+### 控件（2.1 起，`ready.can` 里有 `parts` 才能用）
+
+`parts` 读一个窗口里的按钮、输入框、文字，和读屏软件看到的一样；`window` 不写就是最前面的窗口。连它弹出来的菜单、下拉列表一起列，最多 250 个，没列完时 `more: true`。权限和看屏幕是同一项。
+
+- `type`：button、checkbox、radio、combobox、edit、document、link、item、treeitem、menuitem、tab、slider、spinner、header、text、other。
+- 有才带的：`value` 里面的内容（最多 200 字）、`on` 勾着或选着、`open` 展开着、`off` 灰的、`focus` 光标在里面、`password` 密码框（内容不读）。
+- `n` 每次列都重新编，不重复；最近 1000 个都还能用。
+- 程序不回话最多等 5 秒。自己画界面的程序（游戏、部分老软件）可能一个都读不到，那就看图。
 
 ### 断线
 

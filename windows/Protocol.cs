@@ -314,6 +314,7 @@ namespace FoxranAssist
         public double[][] Path;
         public string[] Keys;
         public Box Rect;
+        public int Part;  // 控件编号，用它就不用坐标
     }
 
     /// <summary>一串动作。整串先查一遍，有一步不对就一步都不做。</summary>
@@ -363,12 +364,19 @@ namespace FoxranAssist
             bool x = Pick.Any(data, "x") != null, y = Pick.Any(data, "y") != null;
             if (x != y) throw new Wrong("x 和 y 要一起写");
             step.Placed = x;
+            if (Pick.Any(data, "part") != null)
+            {
+                step.Part = Pick.Whole(data, "part", 0, 0, int.MaxValue);
+                if (step.Part == 0) throw new Wrong("控件编号不对");
+                if (x) throw new Wrong("part 和 x、y 只写一样");
+                if (step.Do != "click" && step.Do != "move" && step.Do != "scroll") throw new Wrong(step.Do + " 不能写 part");
+            }
             step.X = Pick.Number(data, "x", 0);
             step.Y = Pick.Number(data, "y", 0);
             switch (step.Do)
             {
                 case "move":
-                    if (!x) throw new Wrong("要写移动到哪里");
+                    if (!x && step.Part == 0) throw new Wrong("要写移动到哪里");
                     break;
                 case "click":
                     step.Count = Pick.Whole(data, "count", 1, 1, 3);

@@ -65,6 +65,42 @@ namespace FoxranAssist
             return all;
         }
 
+        /// <summary>最前面的窗口；最前面是我们自己或者桌面时，取它后面那个。</summary>
+        public static IntPtr Front()
+        {
+            IntPtr front = Win.GetForegroundWindow();
+            List<object> all = Windows();
+            string id = "0x" + front.ToInt64().ToString("x");
+            if (all.Any(one => (string)((Dictionary<string, object>)one)["id"] == id)) return front;
+            var next = all.Cast<Dictionary<string, object>>().FirstOrDefault(one => !(bool)one["minimized"]);
+            return next == null ? IntPtr.Zero : new IntPtr(Convert.ToInt64(((string)next["id"]).Substring(2), 16));
+        }
+
+        public static string Title(IntPtr window)
+        {
+            var title = new StringBuilder(300);
+            Win.GetWindowText(window, title, title.Capacity);
+            return title.ToString();
+        }
+
+        /// <summary>这个窗口弹出来的菜单、下拉列表，最后是它自己。</summary>
+        public static List<IntPtr> Popups(IntPtr window)
+        {
+            var all = new List<IntPtr>();
+            int owner = Win.Owner(window);
+            Win.EachWindow each = delegate(IntPtr one, IntPtr data) {
+                int cloaked;
+                if (one == window || all.Count >= 8 || !Win.IsWindowVisible(one) || Win.Owner(one) != owner || (Win.GetWindowLong(one, -16) & 0xC00000) == 0xC00000) return true;
+                if (Win.DwmGetWindowAttribute(one, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+                Box rect = Win.Bounds(one);
+                if (rect.W > 1 && rect.H > 1) all.Add(one);
+                return true;
+            };
+            Win.EnumWindows(each, IntPtr.Zero);
+            all.Add(window);
+            return all;
+        }
+
         public static Dictionary<string, object> List()
         {
             var screens = Screens().Select(one => (object)new Dictionary<string, object> { { "id", one.Id }, { "rect", one.Rect.List() }, { "primary", one.Primary }, { "scale", one.Scale } }).ToList();

@@ -118,6 +118,7 @@ namespace FoxranAssist
         readonly AutoResetEvent acked = new AutoResetEvent(false);
         readonly ConcurrentQueue<View> wanted = new ConcurrentQueue<View>();
         readonly History history = new History();
+        readonly Parts parts = new Parts();
         readonly Flow flow = new Flow();
         readonly Pauses pauses = new Pauses();
         readonly object sending = new object(), allowing = new object();
@@ -294,6 +295,11 @@ namespace FoxranAssist
                         if (agreed && Interlocked.Exchange(ref listing, 1) == 0)
                             Task.Run(delegate { try { Dictionary<string, object> list = Desktop.List(); list["t"] = "windows"; Say(list); } finally { listing = 0; } });
                         break;
+                    case "parts":
+                        string which = Pick.Text(data, "window");
+                        View one = which.Length > 0 ? View.Parse(new Dictionary<string, object> { { "mode", "window" }, { "window", which } }) : null;
+                        Task.Run(() => TellParts(one == null ? IntPtr.Zero : new IntPtr(one.Window)));
+                        break;
                     case "status":
                         Status = Clean(Pick.Text(data, "text"), 40);
                         Changed();
@@ -308,6 +314,22 @@ namespace FoxranAssist
                 }
             }
             catch (Wrong wrong) { Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", wrong.Message } }); }
+        }
+
+        /// <summary>和看屏幕是同一项权限：同意看了才读，收回了就不读。</summary>
+        void TellParts(IntPtr window)
+        {
+            Dictionary<string, object> said;
+            try
+            {
+                if (!agreed || permits[Permits.Picture] == Permits.Never) throw new Wrong("对方没有开放看屏幕");
+                if (window != IntPtr.Zero && Control && Why.Length == 0 && Win.IsWindow(window) && Win.IsIconic(window) && Win.Owner(window) != Win.Self) { Win.ShowWindow(window, 9); stopped.WaitOne(350); }
+                said = parts.List(window);
+                said["ok"] = true;
+            }
+            catch (Wrong wrong) { said = new Dictionary<string, object> { { "ok", false }, { "text", wrong.Message } }; }
+            said["t"] = "parts";
+            if (over == 0) Say(said);
         }
 
         public static string Clean(string text, int most)
@@ -389,7 +411,7 @@ namespace FoxranAssist
             }
             // 分不清是不是对方在动，就不敢替他动
             if (control && !guard.Working) control = false;
-            if (control && hands == null) hands = new Hands { Find = history.Find, Drift = Drift, Dodge = at => Dodge(at), Done = Finished };
+            if (control && hands == null) hands = new Hands { Find = history.Find, Part = parts.Find, Drift = Drift, Dodge = at => Dodge(at), Done = Finished };
             lock (allowing) Control = control &= agreedControl;
             pauses.Secure = Win.SecureDesktop();  // 一连上就锁着屏，马上告诉服务器
             if (pauses.Secure) Why = "secure";
@@ -399,6 +421,7 @@ namespace FoxranAssist
             Dictionary<string, object> ready = Desktop.List();
             ready["t"] = "ready";
             ready["control"] = control;
+            ready["can"] = new[] { "parts" };
             Task ignored = Say(ready);
             if (Why.Length > 0) ignored = Say("paused", "why", Why);
             if (badView.Length > 0) ignored = Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", badView } });

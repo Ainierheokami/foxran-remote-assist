@@ -156,6 +156,8 @@ namespace FoxranAssist
         /// <summary>按帧号找那一帧；那一帧之后窗口或目标挪了多少。都由 Live 回答，答不了就抛 Wrong。</summary>
         public Func<int, Frame> Find;
         public Func<Frame, Spot> Drift;
+        /// <summary>控件现在在哪。</summary>
+        public Func<int, Parts.Place> Part;
         /// <summary>状态条压着要点的地方，让它挪开。</summary>
         public Action<Spot> Dodge = delegate { };
         /// <summary>做完一串：编号、成没成、停在第几步、为什么。</summary>
@@ -259,19 +261,26 @@ namespace FoxranAssist
                 Step step = act.Steps[at], next = at + 1 < act.Steps.Count ? act.Steps[at + 1] : null;
                 if (step.Do != "until_change") { if (next != null && next.Do == "until_change") Look(frame, next.Rect, true); }
                 else if (at == 0 || act.Steps[at - 1].Do == "until_change") Look(frame, step.Rect, true);
-                One(step, frame);
+                if (step.Part > 0)
+                {
+                    Parts.Place part = Part(step.Part);
+                    var its = new Frame { Window = part.Window.ToInt64() };
+                    One(step, its, () => Part(step.Part).Middle);
+                    if (frame == null) frame = its;  // 接下来打的字要进同一个程序
+                }
+                else One(step, frame, () => Place(frame, step.X, step.Y));
             }
         }
 
-        void One(Step step, Frame frame)
+        void One(Step step, Frame frame, Func<Spot> where)
         {
             switch (step.Do)
             {
                 case "move":
-                    Go(() => Place(frame, step.X, step.Y), step.Ms);
+                    Go(where, step.Ms);
                     break;
                 case "click":
-                    if (step.Placed) { MayTouch(Place(frame, step.X, step.Y), frame); Go(() => Place(frame, step.X, step.Y), step.Ms); }
+                    if (step.Placed || step.Part > 0) { MayTouch(where(), frame); Go(where, step.Ms); }
                     for (int i = 0; i < step.Count; i++)
                     {
                         if (i > 0) Wait(70); else Wait(25);
@@ -292,7 +301,7 @@ namespace FoxranAssist
                     Drag(step, frame);
                     break;
                 case "scroll":
-                    if (step.Placed) Go(() => Place(frame, step.X, step.Y), step.Ms);
+                    if (step.Placed || step.Part > 0) Go(where, step.Ms);
                     MayTouch(Here(), frame);
                     foreach (bool across in new[] { false, true })
                         for (int left = across ? step.Dx : step.Dy; left != 0; left -= Math.Sign(left)) { Emit(Inject.Wheel(Math.Sign(left), across)); Wait(30); }

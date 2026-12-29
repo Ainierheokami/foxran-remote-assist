@@ -571,6 +571,46 @@ async def live(out, shots):
         got = await assist.act({"do": "until_change", "rect": part, "ms": 600}, {"do": "wait", "ms": 1}, on=head)
         check(not got["ok"] and got["step"] == 0 and "没有变" in got["text"], "一直没变要说")
 
+        # 控件：读得到名字和状态，按编号点
+        async def parts(**which):
+            await assist.send("parts", **which)
+            said = await assist.heard("parts")
+            return said, {one["name"]: one for one in said.get("parts", [])}
+        check("parts" in ready["can"], "说自己会读控件")
+        start = time.monotonic()
+        said, named = await parts(window=handle)
+        kinds = {name: one["type"] for name, one in named.items()}
+        check(said["ok"] and said["title"] == "测试窗口" and kinds.get("自动重试") == "checkbox" and kinds.get("纸张") == "combobox" and kinds.get("默认打印机") == "text", f"读到 {len(said.get('parts', []))} 个控件，{time.monotonic() - start:.2f} 秒：{kinds} {said.get('text')}")
+        check(named["密码"].get("password") and "hunter2" not in json.dumps(said), "密码框里的字不读")
+        check(named["灰的"].get("off") and named["自动重试"]["on"] is False and named["纸张"].get("value") == "A4", f"灰的、没勾、选着 A4 {named['纸张']}")
+        left, top, w, h = named["默认打印机"]["rect"]
+        check((left, top) == (badge_x, badge_y), f"位置对得上 {named['默认打印机']['rect']}")
+        await tell("at 260 220")  # 列完以后窗口挪了，照样点得准
+        got = await assist.act({"do": "click", "part": named["自动重试"]["n"]}, on={"n": 0})
+        check(got["ok"] and (await parts(window=handle))[1]["自动重试"]["on"] is True, f"窗口挪了也点中，勾上了 {got}")
+        await tell("at 200 180")
+        got = await assist.act({"do": "click", "part": named["灰的"]["n"]}, on={"n": 0})
+        check(not got["ok"] and "灰" in got["text"], f"灰的不点 {got}")
+        got = await assist.act({"do": "click", "part": 99999}, on={"n": 0})
+        check(not got["ok"] and "重新列" in got["text"], "没有的编号")
+        got = await assist.act({"do": "click", "part": named["纸张"]["n"]}, on={"n": 0})
+        await asyncio.sleep(0.5)
+        said, listed = await parts(window=handle)
+        check(got["ok"] and listed.get("B5", {}).get("type") == "item", f"弹出来的下拉列表也读得到 {list(listed)}")
+        got = await assist.act({"do": "click", "part": listed["B5"]["n"]}, on={"n": 0})
+        await asyncio.sleep(0.4)
+        said, named = await parts(window=handle)
+        check(got["ok"] and named["纸张"].get("value") == "B5", f"选中了 B5 {got} {named['纸张']}")
+        edit = next(one for one in said["parts"] if one["type"] == "edit" and not one.get("password"))
+        got = await assist.act({"do": "click", "part": edit["n"]}, {"do": "type", "text": "按编号打字"}, on={"n": 0})
+        check(got["ok"] and await text("按编号打字"), f"点输入框再打字 {got}")
+        got = await assist.act({"do": "key", "keys": ["ctrl", "a"]}, {"do": "key", "keys": ["delete"]}, on={"n": 0})
+        said, _ = await parts()
+        check(said["ok"] and said["title"] == "测试窗口", f"不写窗口就是最前面那个 {said.get('title')} {said.get('text')}")
+        said, _ = await parts(window=hex(app.pid))
+        check(said["ok"] is False, f"没有的窗口 {said['text']}")
+        head = await assist.frame(image=False)
+
         # 不对的动作
         got = await assist.act({"do": "wait", "ms": 1}, {"do": "key", "keys": ["win", "l"]}, on=head)
         check(not got["ok"] and got["step"] == 1, "不发 Win+L")

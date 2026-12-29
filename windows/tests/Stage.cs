@@ -119,6 +119,10 @@ namespace FoxranAssist
         readonly WinForms.Label badge = new WinForms.Label { Left = 620, Top = 60, Width = 150, Height = 60, Text = "默认打印机", Font = new Font("Segoe UI", 16, FontStyle.Bold), BackColor = Color.SteelBlue, ForeColor = Color.White, TextAlign = ContentAlignment.MiddleCenter };
         readonly WinForms.Panel pad = new WinForms.Panel { Left = 20, Top = 160, Width = 560, Height = 300, BackColor = Color.WhiteSmoke };
         readonly WinForms.Label light = new WinForms.Label { Left = 620, Top = 200, Width = 120, Height = 60, BackColor = Color.LightGray, Text = "没点" };
+        readonly WinForms.CheckBox tick1 = new WinForms.CheckBox { Left = 620, Top = 290, Width = 150, Text = "自动重试", TabStop = false };
+        readonly WinForms.TextBox secret = new WinForms.TextBox { Left = 620, Top = 325, Width = 150, UseSystemPasswordChar = true, Text = "hunter2", AccessibleName = "密码", TabStop = false };
+        readonly WinForms.Button gray = new WinForms.Button { Left = 620, Top = 360, Width = 150, Text = "灰的", Enabled = false };
+        readonly WinForms.ComboBox paper = new WinForms.ComboBox { Left = 620, Top = 400, Width = 150, DropDownStyle = WinForms.ComboBoxStyle.DropDownList, AccessibleName = "纸张", TabStop = false };
         readonly WinForms.Timer timer = new WinForms.Timer { Interval = 15 };
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         int tick, painted;
@@ -145,7 +149,9 @@ namespace FoxranAssist
             Location = new Point(200, 180);
             ClientSize = new Size(800, 480);
             BackColor = Color.White;
-            Controls.AddRange(new WinForms.Control[] { box, badge, pad, light });
+            Controls.AddRange(new WinForms.Control[] { box, badge, pad, light, tick1, secret, gray, paper });
+            paper.Items.AddRange(new object[] { "A4", "B5", "信封" });
+            paper.SelectedIndex = 0;
             foreach (WinForms.Control one in new WinForms.Control[] { this, pad, light, badge })
             {
                 one.MouseDown += (sender, e) => Tell("down", e.Button.ToString());
