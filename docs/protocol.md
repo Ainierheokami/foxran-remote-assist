@@ -95,6 +95,7 @@
 {"t": "view", "view": {…}}
 {"t": "act", "seq": 12, "on": 340, "steps": [ … ]}
 {"t": "cancel"}
+{"t": "hold"}
 {"t": "windows"}
 {"t": "parts", "window": "0x50a2"}
 {"t": "status", "text": "正在找打印机设置"}
@@ -103,6 +104,8 @@
 ```
 
 - `start`：客户端按权限决定。画面要 screenshot，`control: true` 还要 control；是 ask 就弹一次窗，同意后这一场有效；连着拒绝几次以后先不弹，直接回 `refused`，`text` 里写还要等多少秒。`control: false` 是只看的一场，同样只按 screenshot 决定：never 直接回绝，ask 弹窗，always 不问。
+- `start` 还可以带 `"only": "0x50a2"`（只操作这一个窗口）和 `"game": true`（是游戏，提醒对方账号可能被处罚），见下面「只操作一个窗口」。
+- `hold`：按着键的时候每秒说一次，表示还在，别松手。
 - `view` 换画面选择，随时可以。换成了客户端回 `ok: true` 和新范围的第一帧帧号 `n`，这个回复在那一帧之前发；没换成就保持原来的范围。
 - `windows` 重新列一遍屏幕和窗口，这一场里不再问对方。
 - `act` 一串动作，按顺序做。新的 act 排在后面；`cancel` 放弃没做的，并松开所有按着的键；被放弃的每个 act 都回 `ok: false`，服务器可以不等它。
@@ -112,7 +115,7 @@
 
 ```json
 {"t": "here"}
-{"t": "ready", "control": true, "can": ["parts"], "screens": […], "windows": […]}
+{"t": "ready", "control": true, "can": ["parts", "game"], "screens": […], "windows": […]}
 {"t": "refused", "text": "对方没有同意"}
 {"t": "done", "seq": 12, "ok": true, "at": 1766999999123}
 {"t": "done", "seq": 12, "ok": false, "step": 2, "text": "窗口已经关了"}
@@ -168,6 +171,8 @@
 | `{"do": "scroll", "x", "y", "dx": 0, "dy": -3}` | 单位是格，负数往下 |
 | `{"do": "type", "text": "...", "cps": 25}` | 按 Unicode 输入，和输入法无关 |
 | `{"do": "key", "keys": ["ctrl", "s"], "ms": 40}` | 一起按下再松开 |
+| `{"do": "press", "scan": 17}` / `{"do": "release", "scan": 17}` | 按扫描码按下、松开，扩展键带 0xE000（上方向键 0xE048 写成 57416）。可以跨 act |
+| `{"do": "turn", "dx": 300, "dy": -20, "ms": 120}` | 从现在的位置相对移动鼠标，转视角用。dx、dy 各 ±10000，ms 0–5000，匀速 |
 | `{"do": "wait", "ms": 300}` | 最多 5000 |
 | `{"do": "until_change", "rect": [x, y, w, h], "ms": 3000}` | 等那块画面变了再往下 |
 
@@ -190,6 +195,26 @@
 - 状态条压着要点的地方时回 `ok: false` 并自己让开，再点一次就行。
 - 画面没变但鼠标动了，也可以发 `same: true` 的头，不超过 fps。
 
+### 按住和转视角（`ready.can` 里有 `game` 才能用）
+
+- press、release、turn、wait 不看画面，整条 act 只有它们时 `on` 写 0。
+- press 只收普通键（1–127）和这些扩展键：右 Ctrl、右 Alt、方向键、Insert、Delete、Home、End、PageUp、PageDown、小键盘的回车和除号、菜单键。Win、截图、睡眠、关机、打开计算器之类不收。
+- 不许的组合连先后按住凑出来的也算，不管是 press 还是 key 按的，也算上对方自己按着的 Ctrl、Alt、Shift、Win。
+- 按下到松开至少 30 毫秒，太短的客户端补够。没按着的 release、up 不做事，算 ok。
+- 3 秒没有新的 act 或 `hold`，按着的全松开，正在做的、排着的都回 `ok: false`。从最后一次有动静和按下的时刻里晚的那个算起。只操作一个窗口的场次管所有按着的东西，包括 drag 和 key；操作整台电脑的场次只管 press 按的，down 按住的鼠标照旧。所以一次要按 3 秒以上的，做着的时候也要每秒说 `hold`。
+
+### 只操作一个窗口（`start` 带 `only`）
+
+都由对方的程序自己查、自己拦，服务器说了不算：
+
+- 按「看屏幕」和「键盘鼠标」两项权限来，有一项要问就弹窗，写明窗口标题和程序名；`control: true` 而键盘鼠标是 never 时整场回 `refused`。
+- `only` 写得不对、没有这个窗口、是桌面或任务栏，回 `refused`，不会变成操作整台电脑。重连后 `only`、`game` 和第一次不一样，也回 `refused`。
+- 画面固定是这个窗口，start 里的 view 只取 fps、max、quality；之后的 `view` 写了别的范围回 `ok: false`。`windows`、`parts` 照常。
+- 每发一下之前都核对：最前面的是这个窗口，或者它弹出来的菜单、对话框；用到鼠标的，落点也要在上面。拖动、转视角每一小段都核对。开始做之前不对，就先把窗口提到最前面，一串动作里只提一次；还不行，或者正按着东西，就停下，全松开，回 `ok: false`。按着不动的时候前台换了也松开。
+- 不许 type；不许 Win、Alt+Tab、Alt+Esc、Alt+F4、Ctrl+Esc、Ctrl+Shift+Esc、Ctrl+Alt+Del。
+- 窗口关了，这一场就结束，回 `bye`。
+- 窗口是用管理员身份开的、客户端不是，操作不了：不弹窗问，直接回 `refused` 写明原因，同时告诉对方怎么办。
+
 ### 控件（2.1 起，`ready.can` 里有 `parts` 才能用）
 
 `parts` 读一个窗口里的按钮、输入框、文字，和读屏软件看到的一样；`window` 不写就是最前面的窗口。连它弹出来的菜单、下拉列表一起列，最多 250 个，没列完时 `more: true`。权限和看屏幕是同一项。
@@ -206,5 +231,6 @@
 ### 不做的
 
 - 不发 Win+L、Ctrl+Alt+Del；不碰管理员确认框和锁屏；不点自己程序的窗口、状态条和同意弹窗（落点在上面就回 `ok: false`）。
+- 不发 Ctrl+Alt+F12。
 - 对方任何时候按 Ctrl+Alt+F12、点状态条的停止、关窗口，都立刻停下并松开所有按键。
 - 画面、动作、结果都不写进对方电脑的磁盘。

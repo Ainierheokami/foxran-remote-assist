@@ -36,6 +36,9 @@ namespace FoxranAssist
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder text, int size);
         [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr window, out int process);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        /// <summary>要刚发过输入的程序才叫得动，见 Input.cs 的 Fence.Raise。</summary>
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, int kind);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Spot at);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out Spot at);

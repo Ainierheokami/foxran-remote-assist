@@ -152,6 +152,7 @@ namespace FoxranAssist
         public Box Rect;
         public long Window;
         public int Margin = 40, Wide = 640, High = 360, Fps = 15, Max = 1280, Quality = 60;
+        bool named;  // 写了要看哪种
 
         /// <summary>still：单张截图，没写 max 就不缩小。</summary>
         public static View Parse(Dictionary<string, object> data, bool still = false)
@@ -159,6 +160,7 @@ namespace FoxranAssist
             var view = new View();
             if (still) view.Max = 0;
             if (data == null) return view;
+            view.named = Pick.Any(data, "mode") != null;
             view.Mode = Pick.Text(data, "mode", "screen");
             view.Fps = Pick.Whole(data, "fps", 15, 1, 30);
             if (Pick.Any(data, "max") != null) view.Max = Pick.Whole(data, "max", 1280, 320, 2560);
@@ -176,8 +178,7 @@ namespace FoxranAssist
                     view.Margin = Pick.Whole(data, "margin", 40, 0, 1000);
                     break;
                 case "window":
-                    string id = Pick.Text(data, "window");
-                    if (!id.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || !long.TryParse(id.Substring(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out view.Window) || view.Window == 0) throw new Wrong("窗口编号不对");
+                    view.Window = IdOf(Pick.Text(data, "window"));
                     break;
                 case "cursor":
                     if (Pick.Any(data, "size") != null)
@@ -192,6 +193,22 @@ namespace FoxranAssist
             }
             return view;
         }
+
+        /// <summary>窗口编号，写成 0x50a2 这样。</summary>
+        public static long IdOf(string text)
+        {
+            long id;
+            if (!text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || !long.TryParse(text.Substring(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out id) || id == 0) throw new Wrong("窗口编号不对");
+            return id;
+        }
+
+        /// <summary>只操作一个窗口的场次，画面固定在那个窗口上，只能换快慢和画质。</summary>
+        public View Pinned(long window)
+        {
+            if (named && (Mode != "window" || Window != window)) throw new Wrong("这一场只能看选定的那个窗口");
+            return Pin(window);
+        }
+        public View Pin(long window) { Mode = "window"; Window = window; return this; }
 
         /// <summary>和另一个要的是不是同一块、同样的画质。</summary>
         public bool Same(View other)
@@ -315,6 +332,106 @@ namespace FoxranAssist
         public string[] Keys;
         public Box Rect;
         public int Part;  // 控件编号，用它就不用坐标
+        public int Scan;  // 按键的扫描码，扩展键带 0xE000
+        /// <summary>不看画面，也就不用管是哪一帧。</summary>
+        public bool Blind { get { return Do == "press" || Do == "release" || Do == "turn" || Do == "wait"; } }
+        /// <summary>只是等和松手，窗口在不在前面都能做。</summary>
+        public bool Idle { get { return Do == "release" || Do == "up" || Do == "wait" || Do == "until_change"; } }
+    }
+
+    /// <summary>这一场要操作什么。标题和程序名是自己查的，不听服务器的。Window 是 0 就是整台电脑。</summary>
+    public class Aim
+    {
+        public long Window;
+        public string Title = "", App = "";
+        public bool Game;
+        public bool One { get { return Window != 0; } }
+        public string Name { get { return "「" + Plain.Line(Title, 24, "…") + "」"; } }
+    }
+
+    /// <summary>哪些键不许一起按。先按住一个再按另一个也算一起。</summary>
+    public static class Combo
+    {
+        /// <summary>方向键、右边的 Ctrl、Alt 这些带 0xE000 的。没列的是 Win、截图、睡眠、关机、打开计算器之类，会跑到窗口外面去，不给按。</summary>
+        static readonly int[] Extended = { 0x1C, 0x1D, 0x35, 0x38, 0x47, 0x48, 0x49, 0x4B, 0x4D, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x5D };
+
+        public static bool Allowed(int scan)
+        {
+            return (scan & 0xFF00) == 0xE000 ? Extended.Contains(scan & 0xFF) : scan >= 1 && scan <= 0x7F && scan != 0x54;  // 0x54 是 Alt+截图
+        }
+
+        /// <summary>扫描码是哪个键。只认下面要用到的，别的都写成编号。</summary>
+        public static string Name(int scan)
+        {
+            switch (scan)
+            {
+                case 0x1D: case 0xE01D: return "ctrl";
+                case 0x38: case 0xE038: return "alt";
+                case 0x2A: case 0x36: return "shift";
+                case 0x01: return "esc";
+                case 0x0F: return "tab";
+                case 0x26: return "l";
+                case 0x3E: return "f4";
+                case 0x58: return "f12";
+                case 0x53: case 0xE053: return "delete";
+                default: return "scan" + scan;
+            }
+        }
+
+        /// <summary>这些键一起按着为什么不行，空的就是可以。one：只操作一个窗口的场次，切走、关掉窗口的也不许。</summary>
+        public static string Why(IEnumerable<string> keys, bool one)
+        {
+            var down = new HashSet<string>(keys);
+            bool ctrl = down.Contains("ctrl"), alt = down.Contains("alt"), win = down.Contains("win");
+            if (win && down.Contains("l")) return "不能锁屏";
+            if (ctrl && alt && down.Contains("delete")) return "不能按 Ctrl+Alt+Del";
+            if (ctrl && alt && down.Contains("f12")) return "Ctrl+Alt+F12 留给对方，用来随时停下";
+            if (!one) return "";
+            if (win) return "这一场只能操作选定的窗口，不能按 Win 键";
+            if (alt && (down.Contains("tab") || down.Contains("esc") || down.Contains("f4"))) return "这一场只能操作选定的窗口，不能按 Alt+Tab、Alt+Esc、Alt+F4";
+            if (ctrl && down.Contains("esc")) return "这一场只能操作选定的窗口，不能按 Ctrl+Esc、Ctrl+Shift+Esc";
+            return "";
+        }
+    }
+
+    /// <summary>现在按着什么、按了多久、对面多久没说话。只记账，真正按和松在 Input.cs。</summary>
+    public class Grip<T>
+    {
+        public const int SilentMs = 3000, LeastMs = 30;
+        class Held { public string Id, Name; public T Up; public long At; public bool Watched; }
+        readonly List<Held> all = new List<Held>();
+        long heard;
+
+        public int Count { get { return all.Count; } }
+        public string[] Names { get { return all.Select(one => one.Name).ToArray(); } }
+        /// <summary>对面来了新的动作，或者说了一声还在。</summary>
+        public void Heard(long now) { heard = now; }
+        public bool Holds(string id) { return all.Any(one => one.Id == id); }
+        /// <summary>按着鼠标没有。</summary>
+        public bool Mouse { get { return all.Any(one => one.Id.StartsWith("mouse", StringComparison.Ordinal)); } }
+
+        /// <summary>up：松开它要发什么。watched：对面没声音就要松开的那种。</summary>
+        public void Add(string id, string name, T up, long now, bool watched)
+        {
+            if (!Holds(id)) all.Add(new Held { Id = id, Name = name, Up = up, At = now, Watched = watched });
+        }
+
+        /// <summary>按得太短游戏认不出来：还要按几毫秒才能松。</summary>
+        public long Owes(string id, long now)
+        {
+            Held held = all.FirstOrDefault(one => one.Id == id);
+            return held == null ? 0 : Math.Max(0, held.At + LeastMs + 1 - now);
+        }
+
+        /// <summary>有东西按了 3 秒，这 3 秒里对面一点声音都没有。</summary>
+        public bool Silent(long now) { return all.Any(one => one.Watched && now - Math.Max(one.At, heard) >= SilentMs); }
+
+        /// <summary>松开，后按的先松。send 说没发出去的留着，以后再松。id 不写就是全部。</summary>
+        public void Let(Func<T, bool> send, string id = null)
+        {
+            for (int i = all.Count - 1; i >= 0; i--)
+                if ((id == null || all[i].Id == id) && send(all[i].Up)) all.RemoveAt(i);
+        }
     }
 
     /// <summary>一串动作。整串先查一遍，有一步不对就一步都不做。</summary>
@@ -347,6 +464,16 @@ namespace FoxranAssist
                 }
                 catch (Wrong wrong) { wrong.Step = i; throw; }
             return act;
+        }
+
+        /// <summary>只操作一个窗口的场次不许做的，动手之前就挡掉。先后按住凑出来的，按的时候再查。</summary>
+        public void OnlyOne()
+        {
+            for (int i = 0; i < Steps.Count; i++)
+            {
+                string no = Steps[i].Do == "type" ? "这一场只能操作选定的窗口，不能打字" : Steps[i].Do == "key" ? Combo.Why(Steps[i].Keys, true) : "";
+                if (no.Length > 0) throw new Wrong(no) { Step = i };
+            }
         }
 
         static double Cost(Step step)
@@ -408,7 +535,20 @@ namespace FoxranAssist
                     if (keys == null || keys.Length == 0 || keys.Length > 5) throw new Wrong("一次按 1 到 5 个键");
                     step.Keys = keys.Select(key => Key(key as string)).ToArray();
                     if (step.Ms < 0) step.Ms = 40;
-                    Forbid(step.Keys);
+                    string no = Combo.Why(step.Keys, false);
+                    if (no.Length > 0) throw new Wrong(no);
+                    break;
+                case "press":
+                case "release":
+                    double scan = Pick.Number(data, "scan", 0);
+                    step.Scan = (int)scan;
+                    if (step.Scan != scan || !Combo.Allowed(step.Scan)) throw new Wrong("不能按这个扫描码：" + scan.ToString(CultureInfo.InvariantCulture));
+                    break;
+                case "turn":
+                    step.Dx = Pick.Whole(data, "dx", 0, -10000, 10000);
+                    step.Dy = Pick.Whole(data, "dy", 0, -10000, 10000);
+                    step.Ms = Pick.Whole(data, "ms", 0, 0, 5000);
+                    if (step.Dx == 0 && step.Dy == 0) throw new Wrong("要写转多少");
                     break;
                 case "wait":
                     step.Ms = Pick.Whole(data, "ms", 300, 0, 5000);
@@ -437,13 +577,6 @@ namespace FoxranAssist
             if (Named.Contains(key) || Regex.IsMatch(key, "^f([1-9]|1[0-9]|2[0-4])$") || (key.Length == 1 && key[0] > 32 && key[0] < 127)) return key;
             throw new Wrong("不认识这个键：" + name);
         }
-
-        static void Forbid(string[] keys)
-        {
-            if (keys.Contains("win") && keys.Contains("l")) throw new Wrong("不能锁屏");
-            if (keys.Contains("ctrl") && keys.Contains("alt") && keys.Contains("delete")) throw new Wrong("不能按 Ctrl+Alt+Del");
-            if (keys.Contains("ctrl") && keys.Contains("alt") && keys.Contains("f12")) throw new Wrong("Ctrl+Alt+F12 留给对方，用来随时停下");
-        }
     }
 
     /// <summary>鼠标怎么走：一条微微弯的线，起步快，快到的时候慢下来。</summary>
@@ -464,6 +597,13 @@ namespace FoxranAssist
             double side = Math.Min(60, far * 0.09) * bend * 4 * s * (1 - s);
             double dx = (to.X - from.X) / far, dy = (to.Y - from.Y) / far;
             return new Spot((int)Math.Round(from.X + (to.X - from.X) * s - dy * side), (int)Math.Round(from.Y + (to.Y - from.Y) * s + dx * side));
+        }
+
+        /// <summary>转视角：一共要转 dx、dy，用 ms 毫秒匀速转完，过了 spent 毫秒时该转到哪了。</summary>
+        public static Spot Turned(int dx, int dy, int ms, double spent)
+        {
+            double t = ms <= 0 ? 1 : Math.Max(0, Math.Min(1, spent / ms));
+            return new Spot((int)Math.Round(dx * t), (int)Math.Round(dy * t));
         }
 
         /// <summary>沿一串点走到 t（0 到 1，按总长度算）。</summary>

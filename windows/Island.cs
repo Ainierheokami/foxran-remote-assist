@@ -17,7 +17,7 @@ namespace FoxranAssist
 {
     class Island : Window
     {
-        const int Thin = 36, Tall = 52, StayMs = 2600, LeaveMs = 500;
+        const int Thin = 36, Tall = 52, StayMs = 2600, LeaveMs = 500, FirstMs = 6000;
         static readonly Brush Quiet = MainWindow.Of("#A1A1AA"), Good = MainWindow.Of("#4ADE80"), Wait = MainWindow.Of("#FBBF24"), Bad = MainWindow.Of("#F87171");
 #if TESTS
         /// <summary>给状态条自己照相时用。</summary>
@@ -49,7 +49,8 @@ namespace FoxranAssist
         IntPtr handle;
         string shown = "";
         bool asking, hidden, open, leaving, solid, gone;
-        int stayUntil, outsideAt;
+        int stayUntil, outsideAt, firstUntil;
+        bool first;  // 刚开始操作窗口或游戏：可能没弹窗问过，展开几秒把窗口名和游戏的风险写给人看
         Spot? grabbed;
         Win.Edges grabbedAt;
 
@@ -99,6 +100,8 @@ namespace FoxranAssist
             live.Dodge = at => Dispatcher.BeginInvoke(new Action(delegate { StepAside(at); }));
             Closed += delegate { gone = true; timer.Stop(); live.Changed -= OnChanged; Own.Place(new Box(), true); };
             stayUntil = Environment.TickCount + StayMs;
+            first = live.Control && (live.Aim.One || live.Aim.Game);
+            firstUntil = Environment.TickCount + FirstMs;
             Refresh();
         }
 
@@ -140,8 +143,9 @@ namespace FoxranAssist
             else
             {
                 string says = Live.Status.Length > 0 ? Live.Status : Live.Title;
-                text = Live.Control ? "对方正在操作" : "对方正在看屏幕";  // 对方写的话要标明是对方说的，免得冒充这个程序
+                text = (Live.Control ? "对方正在操作" : "对方正在看") + (Live.Aim.One ? Live.Aim.Name : Live.Control ? "" : "屏幕");  // 对方写的话要标明是对方说的，免得冒充这个程序
                 hint = says.Length > 0 ? "对方说：" + says : Live.Control ? "你一动鼠标对方就停手，Ctrl+Alt+F12 马上停止" : "对方只能看，Ctrl+Alt+F12 马上停止";
+                if (first && Live.Aim.Game) { hint = "多数游戏不许自动操作或代打，账号可能被处罚"; color = Wait; }
             }
             string state = Live.State + why + asking;
             if (state != shown) { shown = state; stayUntil = Environment.TickCount + StayMs; }  // 情况变了就展开给人看一眼
@@ -156,7 +160,7 @@ namespace FoxranAssist
         bool NeedOpen(bool hover)
         {
             if (!Live.Control) return hover || Live.Why == "button";
-            return hover || asking || Live.State == "over" || Live.State == "offline" || Live.Why.Length > 0 || stayUntil - Environment.TickCount > 0;
+            return first || hover || asking || Live.State == "over" || Live.State == "offline" || Live.Why.Length > 0 || stayUntil - Environment.TickCount > 0;
         }
 
         public void Resize(bool wide)
@@ -204,6 +208,7 @@ namespace FoxranAssist
             Win.GetCursorPos(out at);
             bool hover = grabbed.HasValue || (body.Has(at) && Live.TheirMouse);  // 只认对方自己的鼠标
             int now = Environment.TickCount;
+            if (first && now - firstUntil >= 0) { first = false; Refresh(); }
             if (hover) outsideAt = now;
             bool want = NeedOpen(hover || (open && now - outsideAt < LeaveMs));
             if (want != open) Resize(want);

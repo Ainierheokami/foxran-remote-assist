@@ -47,7 +47,8 @@ namespace FoxranAssist
         Task<bool> AllowList(Op op, CancellationToken stop);
         /// <summary>对方想多要几项权限，逐项选。返回每项新的值。</summary>
         Task<Dictionary<string, string>> Grant(Op op, string[] want, CancellationToken stop);
-        Task<bool> AllowLive(string title, bool control, CancellationToken stop);
+        /// <summary>aim：操作整台电脑还是一个窗口，是不是游戏。</summary>
+        Task<bool> AllowLive(string title, bool control, Aim aim, CancellationToken stop);
     }
 
     public class Session
@@ -74,6 +75,8 @@ namespace FoxranAssist
         long calls;
         int ended;
 
+        /// <summary>协助结束就响，还开着的弹窗跟着收走。</summary>
+        public CancellationToken Stopping { get { return stop.Token; } }
         public readonly Uri Server;
         public readonly List<Op> Ops = new List<Op>();
         public readonly Permits Permits = new Permits();
@@ -303,7 +306,7 @@ namespace FoxranAssist
             live.Changed += delegate {
                 if (live.State == "on" && !op.Finished)
                 {
-                    op.Title = live.Control ? "实时操作电脑" : "实时看屏幕";
+                    op.Title = live.Aim.One ? (live.Control ? "实时操作" : "实时看") + live.Aim.Name : live.Control ? "实时操作电脑" : "实时看屏幕";
                     op.Reason = live.Title;
                     op.Changed |= live.Control;
                 }
@@ -519,11 +522,11 @@ namespace FoxranAssist
             return yes;
         }
 
-        async Task<bool> AskLive(string title, bool control, CancellationToken cancel)
+        async Task<bool> AskLive(string title, bool control, Aim aim, CancellationToken cancel)
         {
             int left = cooling.Left("live", clock.ElapsedMilliseconds);
             if (left > 0) throw new Wrong("对方连着拒绝了几次，" + left + " 秒以后才能再问。先在聊天里说清楚");
-            bool yes = await consent.AllowLive(title, control, cancel).ConfigureAwait(false);
+            bool yes = await consent.AllowLive(title, control, aim, cancel).ConfigureAwait(false);
             if (!cancel.IsCancellationRequested) cooling.Answer("live", yes, clock.ElapsedMilliseconds);
             return yes;
         }
