@@ -6,7 +6,6 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -17,7 +16,7 @@ namespace FoxranAssist
 {
     public class Op
     {
-        public string Id, Kind, Title, Reason, Impact, Detail = "", Output = "", Status = "";
+        public string Id, Kind, Title, Reason, Impact, Detail = "", Output = "", Status = "", Said = "";  // Said：对方起的名字，只在问的时候标明是对方说的
         public string Place = "", Warning = "";  // 写文件：真正的位置；会自动运行之类的后果，有就一定要单独问
         public Dictionary<string, object> Args;
         public DateTime At = DateTime.Now;
@@ -53,8 +52,8 @@ namespace FoxranAssist
 
     public class Session
     {
-        public const string Version = "2.1";
-        const int MaxText = 200000, MaxFile = 4000000, MaxReply = 4000000;
+        public const string Version = "3.0";
+        const int MaxText = 200000, MaxFile = 4000000, MaxReply = 6000000;
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 32000000 };
 
         readonly HttpClient http;
@@ -65,10 +64,14 @@ namespace FoxranAssist
         readonly List<string> folders = new List<string>();
         readonly HashSet<string> livesOver = new HashSet<string>();  // 停掉的那一场，服务器再提也不连
         readonly Cooling cooling = new Cooling();
-        readonly Bag bag = new Bag();
+        volatile Bag bag = new Bag();
+        int agreedSeconds;
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         CancellationTokenSource polling;
-        string token = "";
+        byte[] key, link;  // 配对码算出来的，和这次连接的
+        SealedBox up, down;
+        string sid = "", keyOf = "";
+        long calls;
         int ended;
 
         public readonly Uri Server;
@@ -99,6 +102,14 @@ namespace FoxranAssist
             Permits.Take(chosen);
             if (chosen.Keys.Any(kind => Permits[kind] != before[kind] && Permits[kind] != Permits.Never)) cooling.Clear();  // 自己放开了，就别再拦着问
             if (Permits[Permits.Folder] == Permits.Never) lock (folders) folders.Clear();
+            if (Permits[Permits.Run] == Permits.Never && before[Permits.Run] != Permits.Never)
+            {
+                // 收回以后，正在跑的和留在后台的也停掉
+                Bag old = bag;
+                bag = new Bag();
+                old.Dispose();
+                if (ended != 0) bag.Dispose();
+            }
             Live now = Live;
             if (now != null) now.PermitsChanged();
             CancellationTokenSource waiting = polling;
@@ -153,27 +164,81 @@ namespace FoxranAssist
                 try { data = Json.DeserializeObject(text) as Dictionary<string, object>; }
                 catch (ArgumentException) { }
                 if (reply.IsSuccessStatusCode && data != null) return data;
-                object detail = null;
-                if (data != null) data.TryGetValue("detail", out detail);
-                throw new ServerSaid((int)reply.StatusCode, detail is string ? Plain.Line((string)detail, 200, "…") : "服务器没有正常回应（" + (int)reply.StatusCode + "）");
+                throw new ServerSaid((int)reply.StatusCode, Trouble((int)reply.StatusCode));
             }
+        }
+
+        /// <summary>出错的回应没有加密，中间的人能随便写，所以只看状态码，话由这边说。</summary>
+        static string Trouble(int code)
+        {
+            if (code == 404) return "配对码不对或已过期，请重新索取";
+            if (code == 400) return "连不上：可能是版本对不上，也可能有人在中间动手脚。先用别的办法问问协助人，别急着重新下载";
+            if (code == 410) return "协助已经结束";
+            if (code == 429) return "试的次数太多，过十分钟再来";
+            if (code == 503) return "服务器正忙，过一会儿再试";
+            return "服务器没有正常回应（" + code + "）";
+        }
+
+        const string Tampered = "服务器没能证明它知道配对码，可能有人在中间动手脚。先别连，用别的办法问问协助人";
+
+        static Dictionary<string, object> Opened(SealedBox box, string aad, Dictionary<string, object> reply)
+        {
+            var data = Json.DeserializeObject(box.OpenText(aad, Pick.Text(reply, "box"))) as Dictionary<string, object>;
+            if (data == null) throw new Forged();
+            return data;
+        }
+
+        /// <summary>连上以后的请求：内容加密，编号每次都换，回答只能配这一问。</summary>
+        async Task<Dictionary<string, object>> Call(string what, object body, CancellationToken cancel)
+        {
+            long n = Interlocked.Increment(ref calls);
+            string aad = what + "|" + sid + "|" + n;
+            Dictionary<string, object> data;
+            try { data = Opened(down, aad, await Post(what, new { sid = sid, n = n, box = up.CloseText(aad, Json.Serialize(body)) }, cancel).ConfigureAwait(false)); }
+            catch (Forged) { throw new ServerSaid(502, "收到一个假的回应，没有理会"); }  // 当成网络不好，重来
+            object over;
+            if (data.TryGetValue("over", out over)) throw new ServerSaid(410, Plain.Line(Convert.ToString(over), 200, "…"));
+            return data;
+        }
+
+        async Task<byte[]> KeyFor(string code)
+        {
+            if (key == null || keyOf != code) { key = await Task.Run(() => Seal.Stretch(code)).ConfigureAwait(false); keyOf = code; }
+            return key;
         }
 
         public async Task<Offer> Look(string code)
         {
-            Dictionary<string, object> data = await Post("look", new { code = code }, stop.Token).ConfigureAwait(false);
-            object protocol;
-            if (!data.TryGetValue("protocol", out protocol) || Convert.ToInt32(protocol) != 2) throw new ServerSaid(0, "服务器和这个程序的版本对不上，请协助人更新服务器，或者重新下载程序");
-            return new Offer { Operator = Plain.Line(Convert.ToString(data["operator"]), 40, "…"), Minutes = Convert.ToInt32(data["minutes"]) };
+            byte[] mine = await KeyFor(code).ConfigureAwait(false);
+            string n = Seal.Hex(Seal.Random(16));
+            Dictionary<string, object> reply = await Post("look", new { v = Seal.Version, tag = Seal.Tag(mine), n = n }, stop.Token).ConfigureAwait(false), data;
+            try { data = Opened(new SealedBox(Seal.Sub(mine, "look")), "look|" + n, reply); }
+            catch (Forged) { throw new ServerSaid(0, Tampered); }
+            agreedSeconds = Math.Max(1, Math.Min(1440, Convert.ToInt32(data["minutes"]))) * 60;
+            return new Offer { Operator = Plain.Line(Convert.ToString(data["operator"]), 40, "…"), Minutes = agreedSeconds / 60 };
         }
 
         public async Task Join(string code)
         {
-            Dictionary<string, object> data = await Post("join", new { code = code, info = Queries.Info(), device = DeviceId.For(Server), allow = Permits.All(), protocol = 2 }, stop.Token).ConfigureAwait(false);
-            token = Convert.ToString(data["token"]);
-            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            byte[] mine = await KeyFor(code).ConfigureAwait(false);
+            Dictionary<string, object> data;
+            using (var fresh = new Seal.Fresh())
+            {
+                string inside = Json.Serialize(new { info = Queries.Info(), device = DeviceId.For(Server), allow = Permits.All() });
+                Dictionary<string, object> reply = await Post("join", new { v = Seal.Version, tag = Seal.Tag(mine), pub = fresh.Public, box = new SealedBox(Seal.Sub(mine, "join")).CloseText("join|" + fresh.Public, inside) }, stop.Token).ConfigureAwait(false);
+                try
+                {
+                    link = fresh.Agree(mine, Pick.Text(reply, "pub"));
+                    data = Opened(new SealedBox(Seal.Sub(link, "joined")), "joined", reply);
+                }
+                catch (Forged) { throw new ServerSaid(0, Tampered); }
+            }
+            key = null;
+            up = new SealedBox(Seal.Sub(link, "c2s"));
+            down = new SealedBox(Seal.Sub(link, "s2c"));
+            sid = Convert.ToString(data["sid"]);
             Started = DateTime.Now;
-            Until = Started.AddSeconds(Convert.ToInt32(data["seconds_left"]));
+            Until = Started.AddSeconds(Math.Min(agreedSeconds, Convert.ToInt32(data["seconds_left"])));  // 不超过同意页上写的
             var ignored = Task.Run(new Func<Task>(Listen));
         }
 
@@ -188,7 +253,7 @@ namespace FoxranAssist
                 {
                     string[] now;
                     lock (have) now = have.ToArray();
-                    Dictionary<string, object> data = await Post("poll", new { have = now, allow = Permits.All() }, again.Token).ConfigureAwait(false);
+                    Dictionary<string, object> data = await Call("poll", new { have = now, allow = Permits.All() }, again.Token).ConfigureAwait(false);
                     SetOnline(true);
                     DateTime until = DateTime.Now.AddSeconds(Convert.ToInt32(data["seconds_left"]));
                     if (until < Until) Until = until;  // 只会变短，延长要客户重新同意
@@ -226,7 +291,7 @@ namespace FoxranAssist
             if (id.Length == 0 || livesOver.Contains(id)) return;
             livesOver.Add(id);
             var op = new Op { Id = "", Kind = "live", Title = "实时操作", Reason = "", Impact = "" };
-            var live = new Live(Server, token, id, Permits, AskLive);
+            var live = new Live(Server, link, sid, id, Permits, AskLive);
             live.Changed += delegate {
                 if (live.State == "on" && !op.Finished)
                 {
@@ -278,7 +343,7 @@ namespace FoxranAssist
         public async Task Leave(string reason)
         {
             if (Finish(reason))
-                try { using (var limit = new CancellationTokenSource(4000)) await Post("leave", new { }, limit.Token).ConfigureAwait(false); }
+                try { using (var limit = new CancellationTokenSource(4000)) await Call("leave", new { }, limit.Token).ConfigureAwait(false); }
                 catch (Exception) { }  // 告诉不到也没关系，这边已经停了
         }
 
@@ -324,7 +389,7 @@ namespace FoxranAssist
                 finally { op.Finished = true; oneAtATime.Release(); Changed(); }
                 for (int left = 5; left > 0; left--)
                 {
-                    try { await Post("result", new { op_id = op.Id, state = state, text = text, image = image }, stop.Token).ConfigureAwait(false); return; }
+                    try { await Call("result", new { op_id = op.Id, state = state, text = text, image = image }, stop.Token).ConfigureAwait(false); return; }
                     catch (ServerSaid said) { if (said.Code < 500) return; }
                     catch (HttpRequestException) { }
                     await Task.Delay(2000, stop.Token).ConfigureAwait(false);
@@ -342,14 +407,20 @@ namespace FoxranAssist
         /// <summary>只看不改的几种，标题由这边写：服务器说在“查系统信息”不等于真的在查系统信息。</summary>
         static void Describe(Op op)
         {
+            op.Said = op.Title;
             if (op.Kind == "query") op.Title = Queries.Title(op.Arg("name"));
             else if (op.Kind == "list_dir") { op.Title = "查看文件夹 " + op.Arg("path"); op.Detail = op.Arg("path"); }
             else if (op.Kind == "read_file") { op.Title = "读取文件 " + Path.GetFileName(op.Arg("path")); op.Detail = op.Arg("path"); }
             else if (op.Kind == "screenshot") op.Title = "截取屏幕";
             else if (op.Kind == "windows") op.Title = "看看开着哪些窗口";
             else if (op.Kind == "request") op.Title = "请你放开几项权限";
-            else if (op.Kind == "run") op.Detail = op.Arg("command");
-            else if (op.Kind == "write_file") op.Detail = op.Arg("path") + "\n\n" + op.Arg("content");
+            else if (op.Kind == "run")
+            {
+                // 记录里写真的命令，不写对方起的名字
+                op.Detail = op.Arg("command");
+                op.Title = "运行命令：" + op.Detail.TrimStart();
+            }
+            else if (op.Kind == "write_file") { op.Detail = op.Arg("path") + "\n\n" + op.Arg("content"); op.Title = "修改文件 " + op.Arg("path"); }
             op.Title = Plain.Line(op.Title, 80, "…");
         }
 

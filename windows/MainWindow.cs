@@ -180,31 +180,31 @@ namespace FoxranAssist
 
         public void ShowCode(string error, string ready = "")
         {
-            TextBlock head = Say("输入配对码", 26, null, true), hint = Say("请向帮助你的人索取 8 位配对码", 14, Gray, false, 10);
+            TextBlock head = Say("输入配对码", 26, null, true), hint = Say("请向帮助你的人索取 12 位配对码", 14, Gray, false, 10);
             head.HorizontalAlignment = hint.HorizontalAlignment = HorizontalAlignment.Center;
             var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             stack.Children.Add(head);
             stack.Children.Add(hint);
 
             var cells = new List<Border>();
-            var row = new Grid { Margin = new Thickness(0, 26, 0, 0), Height = 54 };
+            var row = new Grid { Margin = new Thickness(0, 26, 0, 0), Height = 46 };
             var line = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < CodeLength; i++)
             {
-                if (i == 4)
+                if (i == 4 || i == 8)
                 {
-                    TextBlock dash = Say("–", 16, Gray);
+                    TextBlock dash = Say("–", 13, Gray);
                     dash.VerticalAlignment = VerticalAlignment.Center;
-                    dash.Margin = new Thickness(4, 0, 5, 0);
+                    dash.Margin = new Thickness(1, 0, 4, 0);
                     line.Children.Add(dash);
                 }
-                var letter = new TextBlock { FontSize = 23, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-                var cell = new Border { Width = 39, Height = 54, CornerRadius = new CornerRadius(8), Background = Brushes.White, BorderBrush = Line, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 5, 0), Child = letter };
+                var letter = new TextBlock { FontSize = 18, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                var cell = new Border { Width = 25, Height = 46, CornerRadius = new CornerRadius(6), Background = Brushes.White, BorderBrush = Line, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 3, 0), Child = letter };
                 cells.Add(cell);
                 line.Children.Add(cell);
             }
             // 真正接收输入的是盖在上面的透明文本框：粘贴、退格、读屏软件都照常
-            var input = new TextBox { Opacity = 0, MaxLength = 20, CharacterCasing = CharacterCasing.Upper };
+            var input = new TextBox { Opacity = 0, MaxLength = 30, CharacterCasing = CharacterCasing.Upper };
             InputMethod.SetIsInputMethodEnabled(input, false);
             AutomationProperties.SetName(input, "配对码");
             row.Children.Add(line);
@@ -222,14 +222,14 @@ namespace FoxranAssist
             Button go = null;
             Action paint = delegate {
                 string code = CodeOf(input.Text);
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < CodeLength; i++)
                 {
                     ((TextBlock)cells[i].Child).Text = i < code.Length ? code[i].ToString() : "";
-                    bool here = input.IsKeyboardFocused && i == Math.Min(code.Length, 7);
+                    bool here = input.IsKeyboardFocused && i == Math.Min(code.Length, CodeLength - 1);
                     cells[i].BorderBrush = wrong.Text.Length > 0 ? Red : here ? Ink : Line;
                     cells[i].BorderThickness = new Thickness(here ? 2 : 1);
                 }
-                go.IsEnabled = code.Length == 8;
+                go.IsEnabled = code.Length == CodeLength;
             };
             go = Push("连接", "Dark", async delegate {
                 Uri found = Session.ParseServer(address.Text);
@@ -285,16 +285,17 @@ namespace FoxranAssist
             paint();
             Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate {
                 input.Focus();
-                if (CodeOf(ready).Length != 8) return;
+                if (CodeOf(ready).Length != CodeLength) return;
                 input.Text = ready;  // 换成管理员身份重新打开的，接着走到同意页，不替客户同意
                 go.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             }));
         }
 
+        const int CodeLength = 12;
         static string CodeOf(string text)
         {
             string code = new string((text ?? "").ToUpperInvariant().Where(c => Letters.IndexOf(c) >= 0).ToArray());
-            return code.Length > 8 ? code.Substring(0, 8) : code;
+            return code.Length > CodeLength ? code.Substring(0, CodeLength) : code;
         }
 
         /// <summary>服务器地址：主域名加粗，太长就换行，一个字不少。不是英文的域名写成 xn-- 的样子，免得长得像的混过去。</summary>
@@ -371,7 +372,7 @@ namespace FoxranAssist
             { Permits.Folder, new[] { "看文件", "文件夹和文件内容" } }, { Permits.Picture, new[] { "看屏幕", "截图和实时画面" } }, { Permits.Run, new[] { "运行命令", "能做任何事" } },
             { Permits.Write, new[] { "修改文件", "会改动电脑" } }, { Permits.Control, new[] { "键盘鼠标", "等于把整台电脑交给对方" } }
         };
-        const string Whole = "放开运行命令或键盘鼠标，就等于把整台电脑交给对方，别的几项关着也拦不住";
+        const string Whole = "放开运行命令或键盘鼠标，就等于把整台电脑交给对方，别的几项关着也拦不住；修改文件也可能换掉你以后会打开的东西";
         static readonly string[][] Answers = { new[] { Permits.Ask, "每次问我" }, new[] { Permits.Always, "直接允许" }, new[] { Permits.Never, "不允许" } };
 
         /// <summary>逐项选：每次问我、直接允许、不允许。选了就写进 chosen，由调用的地方决定什么时候生效。</summary>
@@ -568,7 +569,7 @@ namespace FoxranAssist
         }
 
         /// <summary>原样给人看命令、文件内容。没显示全的、要往下翻的，都在下面写明白。</summary>
-        static void Code(Panel stack, string text, double tall)
+        static TextBox Code(Panel stack, string text, double tall)
         {
             const int most = 20000;
             string all = Plain.Show(text);
@@ -576,8 +577,19 @@ namespace FoxranAssist
             var box = new TextBox { Text = all.Length > most ? all.Substring(0, most) : all, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"), FontSize = 12, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Ink, MaxHeight = tall, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             stack.Children.Add(new Border { Background = Paper, BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8), Margin = new Thickness(0, 10, 0, 0), Child = box });
             if (all.Length > most) stack.Children.Add(Say("太长，只显示了前 " + most + " 个字，后面还有 " + (all.Length - most) + " 个字没显示", 12, Red, true, 6));
-            else if (lines > 7 || all.Length > 350) stack.Children.Add(Say("共 " + lines + " 行、" + all.Length + " 个字，往下翻才能看全", 12, Amber, false, 6));
+            else
+            {
+                // 按真排出来的高度算，不按字数猜：一行很长的命令，真正要做的可能藏在框外面
+                TextBlock more = Say("共 " + lines + " 行、" + all.Length + " 个字，往下翻才能看全", 12, Amber, false, 6);
+                more.Visibility = lines > 7 || all.Length > 350 ? Visibility.Visible : Visibility.Collapsed;
+                box.LayoutUpdated += delegate { if (more.Visibility != Visibility.Visible && box.ExtentHeight > box.ViewportHeight + 1) more.Visibility = Visibility.Visible; };
+                stack.Children.Add(more);
+            }
+            return box;
         }
+
+        /// <summary>翻到底了，或者本来就一眼看得全。</summary>
+        static bool ReadThrough(TextBox box) { return box.ViewportHeight > 0 && (box.ExtentHeight <= box.ViewportHeight + 1 || box.VerticalOffset + box.ViewportHeight >= box.ExtentHeight - 2); }
 
         void Tick()
         {
@@ -656,7 +668,14 @@ namespace FoxranAssist
             // 刚弹出来的一瞬间不让点「同意」：客户可能正在点别的东西
             agree.IsEnabled = false;
             var ready = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
-            ready.Tick += delegate { ready.Stop(); agree.IsEnabled = true; };
+            TextBox text = mustRead;  // 命令、文件内容没翻到底，也不让点
+            mustRead = null;
+            ready.Tick += delegate {
+                ready.Interval = TimeSpan.FromMilliseconds(100);
+                if (text != null && !answer.Task.IsCompleted && !ReadThrough(text)) { agree.ToolTip = "先把上面的内容翻到底"; ToolTipService.SetShowOnDisabled(agree, true); return; }
+                ready.Stop();
+                agree.IsEnabled = true;
+            };
             ready.Start();
             refuse.Focus();
             ComeForward();
@@ -669,6 +688,8 @@ namespace FoxranAssist
                 return agreed;
             }
         }
+
+        TextBox mustRead;
 
         void ComeForward()
         {
@@ -689,8 +710,8 @@ namespace FoxranAssist
                 FillAsk(stack, run ? "允许运行这条命令吗？" : "允许修改这个文件吗？", run ? null : new[] { "文件：", Plain.Show(op.Place) });
                 if (must) stack.Children.Add(Say("注意：" + op.Warning, 14, Red, true, 12));
                 if (run) stack.Children.Add(Say("命令能对这台电脑做任何事，看不懂就拒绝", 13, Amber, true, 12));
-                Code(stack, run ? op.Detail : op.Arg("content"), 130);
-                Lines(stack, new[] { "对方说要做：", op.Title }, new[] { "对方说的原因：", op.Reason }, new[] { "对方说的影响：", op.Impact });
+                mustRead = Code(stack, run ? op.Detail : op.Arg("content"), 130);
+                Lines(stack, new[] { "对方说要做：", op.Said.Length > 0 ? op.Said : op.Title }, new[] { "对方说的原因：", op.Reason }, new[] { "对方说的影响：", op.Impact });
             }, "拒绝", "同意", AskSeconds, stop, must ? null : new[] { op.Kind }, run ? "这次协助里，运行命令都不用再问我" : "这次协助里，改文件都不用再问我"));
         }
 

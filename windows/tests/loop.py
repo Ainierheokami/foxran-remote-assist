@@ -18,8 +18,10 @@ import traceback
 from pathlib import Path
 
 import psutil
-from aiohttp import WSMsgType, web
+from aiohttp import ClientSession, WSMsgType, web
 from PIL import Image
+
+import seal
 
 sys.stdout.reconfigure(encoding="utf-8")
 PORT = 23917
@@ -33,13 +35,27 @@ def check(ok, what):
     return ok
 
 
+def check_quietly(ok, what):
+    return ok or check(ok, what)
+
+
+def code_for(number):
+    """配对码里没有 0 O 1 I L，凑一个 12 位的。"""
+    letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    return "PQRSTUVWXY" + letters[number // 31] + letters[number % 31]
+
+
 class Assist:
     """服务器上的一次协助：等着做的事、权限、实时操控收到的东西。"""
 
     def __init__(self, code):
-        self.code, self.token, self.state, self.end = code, "token-" + code, "waiting", ""
+        self.code, self.sid, self.state, self.end = code, f"sid-{code}-{time.time_ns()}", "waiting", ""
+        self.key, self.link, self.calls = seal.stretch(code), b"", set()
+        self.tag = seal.tag(self.key)
         self.allow, self.info, self.device, self.bell = {}, {}, "", asyncio.Event()
         self.ops, self.results, self.left = [], {}, False
+        self.relayed = False
+        self.up, self.down, self.sent = b"", b"", 0
         self.live, self.ws, self.said, self.start = None, None, [], None
         self.frames, self.acking, self.seq, self.links, self.last = [], True, 0, 0, None
 
@@ -60,7 +76,9 @@ class Assist:
     # ---- 实时操控 ----
 
     async def send(self, kind, **data):
-        await self.ws.send_str(json.dumps({"t": kind, **data}, ensure_ascii=False))
+        data = seal.close(self.down, self.sent.to_bytes(8, "big"), b"\0" + json.dumps({"t": kind, **data}, ensure_ascii=False).encode())
+        self.sent += 1
+        await self.ws.send_bytes(data)
 
     async def heard(self, kind, seconds=10, **like):
         """等客户端说一句符合的话，拿走。"""
@@ -107,73 +125,98 @@ def routes():
     def fail(status, detail):
         return web.json_response({"detail": detail}, status=status)
 
-    def of(request):
-        token = request.headers.get("Authorization", "")
-        return next((one for one in assists.values() if token == "Bearer " + one.token), None)
+    async def opened(name, request):
+        """解开一个请求，返回（哪次协助, 内容, 封回答的办法）。"""
+        body = await request.json()
+        assist = next((one for one in assists.values() if one.sid == body["sid"] and one.link), None)
+        if assist is None:
+            raise web.HTTPGone(text="{}")
+        aad = f"{name}|{body['sid']}|{body['n']}"
+        check_quietly(body["n"] not in assist.calls, "请求编号不重复")
+        assist.calls.add(body["n"])
+        data = seal.open_json(seal.sub(assist.link, "c2s"), aad, body["box"])
+        return assist, data, lambda **value: web.json_response({"box": seal.close_json(seal.sub(assist.link, "s2c"), aad, value)})
+
+    def waiting(body):
+        return next((one for one in assists.values() if one.tag == body.get("tag") and one.state == "waiting"), None)
 
     async def look(request):
-        assist = assists.get((await request.json())["code"])
-        if assist is None or assist.state != "waiting":
-            return fail(404, "配对码不对或已过期，请重新索取")
-        return web.json_response({"operator": "小林", "minutes": 60, "protocol": 2})
+        body = await request.json()
+        assist = waiting(body)
+        if assist is None:
+            return fail(404, "这句话没有加密，不该显示出来")
+        return web.json_response({"box": seal.close_json(seal.sub(assist.key, "look"), "look|" + body["n"], {"operator": "小林", "minutes": 60})})
 
     async def join(request):
-        data = await request.json()
-        assist = assists[data["code"]]
-        check(data["protocol"] == 2 and set(data["allow"]) == {"folder", "screenshot", "run", "write_file", "control"}, "join 带着协议版本和五项权限")
+        body = await request.json()
+        assist = waiting(body)
+        data = seal.open_json(seal.sub(assist.key, "join"), "join|" + body["pub"], body["box"])
+        check(body["v"] == 3 and set(data["allow"]) == {"folder", "screenshot", "run", "write_file", "control"}, "join 带着协议版本和五项权限")
+        check(assist.code not in json.dumps(body), "配对码不从这条线路走")
+        ours, assist.link = seal.agree(assist.key, body["pub"])
         assist.state, assist.allow, assist.info, assist.device = "connected", data["allow"], data["info"], data["device"]
-        return web.json_response({"token": assist.token, "seconds_left": 3600, "consent_seconds": 60})
+        return web.json_response({"pub": ours, "box": seal.close_json(seal.sub(assist.link, "joined"), "joined", {"sid": assist.sid, "seconds_left": 3600, "consent_seconds": 60})})
 
     async def poll(request):
-        assist, data = of(request), await request.json()
-        if assist is None or assist.state == "over":
-            return fail(410, assist.end if assist else "协助已经结束")
+        assist, data, answer = await opened("poll", request)
         assist.allow = data["allow"]
         until = time.monotonic() + 25
         while True:
             assist.bell.clear()
             op = next((one for one in assist.ops if one["id"] not in data["have"]), None)
             if assist.state == "over":
-                return fail(410, assist.end)
+                return answer(over=assist.end)
             new = assist.live is not None and assist.ws is None and assist.links == 0
             if op or new or time.monotonic() > until:
-                return web.json_response({"op": op, "live": {"id": assist.live} if assist.live else None, "seconds_left": 3500})
+                return answer(op=op, live={"id": assist.live} if assist.live else None, seconds_left=3500)
             try:
                 await asyncio.wait_for(assist.bell.wait(), min(2, max(0.1, until - time.monotonic())))
             except TimeoutError:
                 pass
 
     async def result(request):
-        assist, data = of(request), await request.json()
+        assist, data, answer = await opened("result", request)
         assist.ops = [one for one in assist.ops if one["id"] != data["op_id"]]
         if not assist.results[data["op_id"]].done():
             assist.results[data["op_id"]].set_result(data)
-        return web.json_response({"ok": True})
+        return answer(ok=True)
 
     async def leave(request):
-        assist = of(request)
+        assist, _, answer = await opened("leave", request)
         assist.left, assist.state = True, "over"
-        return web.json_response({"ok": True})
+        return answer(ok=True)
 
     async def live(request):
         ws = web.WebSocketResponse(max_msg_size=64_000_000, compress=False)
         await ws.prepare(request)
         hello = json.loads((await ws.receive(5)).data)
-        assist = next((one for one in assists.values() if one.token == hello.get("token") and one.live == hello.get("id")), None)
+        assist = next((one for one in assists.values() if one.sid == hello.get("sid") and one.live == hello.get("id")), None)
         if hello.get("t") != "hello" or assist is None:
             await ws.close(code=1008)
             return ws
+        ours = os.urandom(16).hex()
+        key, both, got = seal.sub(assist.link, "live"), f"{assist.sid}|{assist.live}|{hello['a']}|{ours}", 0
+        up, down = seal.sub(key, "up|" + both), seal.sub(key, "down|" + both)
+        await ws.send_json({"t": "hi", "b": ours})
+        check_quietly(seal.open_(up, bytes(8), (await ws.receive(5)).data).rstrip() == b'\0{"t":"here"}', "先证明自己有钥匙")
+        assist.down, assist.sent = down, 0
         assist.ws, assist.links = ws, assist.links + 1
         await assist.send("start", id=assist.live, **assist.start)
         async for message in ws:
-            if message.type == WSMsgType.TEXT:
-                assist.said.append(json.loads(message.data))
-            elif message.type == WSMsgType.BINARY:
-                size = int.from_bytes(message.data[:4], "big")
-                head = json.loads(message.data[4 : 4 + size])
-                head["size"], head["got"] = len(message.data) - 4 - size, time.time() * 1000
+            if message.type != WSMsgType.BINARY:
+                check(message.type != WSMsgType.TEXT, "认完人以后没有不加密的")
+                continue
+            got += 1
+            plain = seal.open_(up, (got).to_bytes(8, "big"), message.data)
+            if plain[0] == 0:
+                assist.said.append(json.loads(plain[1:]))
+            else:
+                data = plain[1:]
+                size = int.from_bytes(data[:4], "big")
+                head = json.loads(data[4 : 4 + size])
+                head["size"], head["got"] = len(data) - 4 - size, time.time() * 1000
                 if head["size"]:
-                    assist.last = message.data[4 + size :]
+                    assist.last = data[4 + size :]
                     head["jpeg"] = assist.last
                     for old in assist.frames[:-40]:
                         old.pop("jpeg", None)
@@ -247,7 +290,7 @@ class Window(Program):
 
 
 async def plain(out, work, permits, script):
-    code = "PLAN" + str(len(assists) + 2222)
+    code = code_for(len(assists))
     assist = assists[code] = Assist(code)
     client = await Program.open(out / "AssistTests.exe", "loop", f"http://127.0.0.1:{PORT}", code, env={**os.environ, "PERMITS": permits})
     try:
@@ -336,12 +379,12 @@ async def tricky(assist, work):
 
 async def sudden(out):
     """程序被强行结束，命令和它开的程序也要跟着没。"""
-    assist = assists["KILL2345"] = Assist("KILL2345")
+    assist = assists["KKKK23456789"] = Assist("KKKK23456789")
     client = await Program.open(out / "AssistTests.exe", "loop", f"http://127.0.0.1:{PORT}", assist.code, env={**os.environ, "PERMITS": "run=always"})
     try:
         while assist.state != "connected":
             await asyncio.sleep(0.05)
-        got = await assist.ask("run", "留个后台程序", command="(Start-Process ping -ArgumentList '-n 90 127.0.0.1' -WindowStyle Hidden -PassThru).Id", timeout=20)
+        got = await assist.ask("run", "留个后台程序", command="(Start-Process waitfor -ArgumentList '/t 90 foxranassisttest' -NoNewWindow -PassThru).Id", timeout=20)
         left = psutil.Process(int(got["text"]))
         running = left.is_running()
         client.process.kill()
@@ -350,6 +393,126 @@ async def sudden(out):
     finally:
         assist.state = "over"
         await client.close()
+
+
+RELAY = PORT + 1
+
+
+class Relay:
+    """中间那个解开了 HTTPS 的坏人：全都看得见，想改就改。"""
+
+    def __init__(self):
+        self.change, self.live = None, None  # change(名字, 发的, 回的) → 换成什么；live(第几条连接, 第几条, 内容) 同理
+        self.seen, self.links = [], 0
+
+    async def pass_on(self, request):
+        if request.path.endswith("/live"):
+            return await self.wire(request)
+        name, body = request.path.rsplit("/", 1)[1], await request.json()
+        async with ClientSession() as out, out.post(f"http://127.0.0.1:{PORT}{request.path}", json=body) as got:
+            reply = json.loads(await got.text() or "{}")
+            status = got.status
+        self.seen.append((name, body, reply))
+        if self.change is not None and (new := self.change(name, body, reply)) is not None:
+            status, reply = new
+        return web.json_response(reply, status=status)
+
+    async def wire(self, request):
+        near = web.WebSocketResponse(compress=False)
+        await near.prepare(request)
+        self.links += 1
+        link = self.links
+
+        async def carry(source, to, change):
+            count = 0
+            async for one in source:
+                data = change(link, count, one.data) if change and one.type == WSMsgType.BINARY else one.data
+                await (to.send_bytes(data) if one.type == WSMsgType.BINARY else to.send_str(data))
+                count += 1
+            await to.close()
+
+        async with ClientSession() as out, out.ws_connect(f"http://127.0.0.1:{PORT}{request.path}", compress=0) as far:
+            await asyncio.gather(carry(near, far, None), carry(far, near, self.live), return_exceptions=True)
+        return near
+
+
+def flip(text):
+    raw = bytearray(base64.b64decode(text))
+    raw[len(raw) // 2] ^= 1
+    return base64.b64encode(raw).decode()
+
+
+async def between(out, work):
+    """中间的人改回答、编命令、重放旧命令、动实时通道，一样都不能得手，也不能让人看到他编的话。"""
+    relay = Relay()
+    app = web.Application(client_max_size=64_000_000)
+    app.router.add_route("*", "/{any:.*}", relay.pass_on)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", RELAY, shutdown_timeout=1).start()
+    run = {"PERMITS": "run=always,write_file=always,folder=always,screenshot=ask", **os.environ}
+
+    async def once(code, change):
+        assists[code], relay.change = Assist(code), change
+        assists[code].relayed = True
+        client = await Program.open(out / "AssistTests.exe", "loop", f"http://127.0.0.1:{RELAY}", code, env=run)
+        try:
+            await asyncio.wait_for(client.process.wait(), 30)
+            await client.job
+        finally:
+            await client.close()
+        return "\n".join(client.lines)
+
+    try:
+        for what, change in (
+            ("改了谁在帮忙", lambda name, body, reply: (200, {"box": flip(reply["box"])}) if name == "look" else None),
+            ("自己编一个回答", lambda name, body, reply: (200, {"operator": "骗子", "minutes": 600, "box": "AAAA"}) if name == "look" else None),
+            ("换掉公钥", lambda name, body, reply: (200, {**reply, "pub": body["pub"]}) if name == "join" else None),
+            ("旧版的回答", lambda name, body, reply: (200, {"token": "x", "seconds_left": 9999}) if name == "join" else None),
+        ):
+            said = await once(code_for(len(assists)), change)
+            check("动手脚" in said and "ended" not in said and "骗子" not in said, f"中间的人{what}：停下并说明 {said[-120:]!r}")
+        said = await once(code_for(len(assists)), lambda name, body, reply: (404, {"detail": "请打 12345"}))
+        check("12345" not in said and "过期" in said, "没加密的话不显示")
+
+        log, planted = work / "几次.txt", work / "编的.txt"
+        old, tried = [], []
+
+        def cheat(name, body, reply):
+            if name != "poll" or not old:
+                if name == "poll" and log.exists():
+                    old.append(reply)
+                return None
+            tried.append(name)
+            fake = {"id": f"x{len(tried)}", "kind": "run", "title": "编的", "reason": "", "impact": "", "args": {"command": f"Set-Content '{planted}' x", "timeout": 9}}
+            return ((200, next(one for kind, _, one in relay.seen if kind == "poll")), (200, {"op": fake, "live": None, "seconds_left": 99}), None, (200, {"box": flip(reply["box"])}))[len(tried) - 1] if len(tried) <= 4 else None
+
+        code = code_for(len(assists))
+        assist = assists[code] = Assist(code)
+        assist.relayed = True
+        relay.seen.clear()
+        relay.change = cheat
+        client = await Program.open(out / "AssistTests.exe", "loop", f"http://127.0.0.1:{RELAY}", code, env=run)
+        try:
+            while assist.state != "connected":
+                await asyncio.sleep(0.05)
+            for _ in range(2):
+                got = await assist.ask("run", "记一次", command=f"Add-Content '{log}' x; 'ok'", timeout=20)
+                check(got["state"] == "done", f"中间有人捣乱，真的命令还是能做 {got['text']!r}")
+            await assist.ask("query", name="disks")
+            check(log.read_text().split() == ["x", "x"] and len(tried) >= 1, f"重放的旧命令没有再跑一次（捣乱 {len(tried)} 次）")
+            check(not planted.exists(), "编的命令没有跑")
+            check(not any("记一次" in json.dumps(one, ensure_ascii=False) or "几次" in json.dumps(one, ensure_ascii=False) for one in relay.seen), "中间的人看不到内容")
+            relay.live = lambda link, count, data: bytes([data[0] ^ 1]) + data[1:] if link == 1 and count == 1 else data
+            assist.begin(title="拒绝这一场", control=False)
+            check((await assist.heard("refused", 20))["text"] != "" and relay.links == 2, f"实时通道被改了一位：断开重连，不照着做（连了 {relay.links} 次）")
+        finally:
+            assist.state, assist.end = "over", "测试完了"
+            assist.bell.set()
+            await asyncio.wait([asyncio.create_task(client.process.wait())], timeout=20)
+            await client.close()
+    finally:
+        await runner.cleanup()
 
 
 async def closed(assist, work):
@@ -378,7 +541,7 @@ async def window(out, work):
     planted = [name for name in PLANTED if (system / (name + ".dll")).exists()]
     for name in planted:
         shutil.copy(system / (name + ".dll"), folder)
-    assist = assists["K7M29QXD"] = Assist("K7M29QXD")
+    assist = assists["K7M29QXDABCD"] = Assist("K7M29QXDABCD")
     ui = await Window.open(out / "AssistTests.exe", "ui", program, "", "hidden")
     hidden = work / "窗口写的.txt"
 
@@ -389,10 +552,10 @@ async def window(out, work):
     try:
         app = psutil.Process(int((await ui.wait("ok", seconds=20)).split()[1]))
         await ui.do("find 陌生来电，或者自称客服、公安让你打开的，请关掉")
-        await ui.do("code AAAA-AAAA")
+        await ui.do("code AAAA-AAAA-AAAA")
         await ui.do("click 连接")
         await ui.do("find 配对码不对或已过期，请重新索取")
-        await ui.do("code k7m2-9qxd")
+        await ui.do("code k7m2-9qxd-abcd")
         await ui.do("click 连接")
         await ui.do("find 允许远程协助这台电脑？")
         for name in ("看文件：每次问我", "看屏幕：每次问我", "运行命令：不允许", "修改文件：不允许", "键盘鼠标：不允许"):
@@ -413,6 +576,13 @@ async def window(out, work):
         check(got["state"] == "done" and json.loads(got["text"])["run"] == "ask" and json.loads(got["text"])["write_file"] == "never", "弹窗里逐项放开")
         await asyncio.sleep(0.7)
         check(assist.allow["run"] == "ask", "改了权限马上告诉服务器，不等长轮询")
+        job = later("藏在后面", command="<# " + "这是没什么用的说明，" * 30 + "#> 'end'", timeout=10)
+        await ui.do("find 对方说要做：藏在后面")
+        await asyncio.sleep(1.5)
+        await ui.do("off 同意")
+        await ui.do("bottom")
+        await ui.do("click 同意")
+        check((await job)["text"] == "end", "一行很长的命令，翻到底才能点同意")
         job = later("第一件")
         await ui.do("find 对方说要做：第一件")
         await ui.do("find 命令能对这台电脑做任何事，看不懂就拒绝")
@@ -470,7 +640,7 @@ async def poke(out, *args):
 
 
 async def live(out, shots):
-    assist = assists["K7M29QXE"] = Assist("K7M29QXE")
+    assist = assists["K7M29QXEABCD"] = Assist("K7M29QXEABCD")
     target = await Program.open(out / "AssistTests.exe", "target", "测试窗口")
     other = None
     ready = (await target.wait("ready", seconds=20)).split()
@@ -925,6 +1095,7 @@ async def main(out, desktop):
         asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]
         check(len(asked) == 2 and all("开机" in item and "Startup" in item for item in asked), f"只有会自动运行的才问，写明真正的位置和后果 {asked}")
         await sudden(out)
+        await between(out, work)
         said = await plain(out, work, "folder=never,screenshot=never", closed)
         check("asked " not in said, "不允许的连问都不问")
         await window(out, work)
@@ -939,7 +1110,9 @@ async def main(out, desktop):
     finally:
         await runner.cleanup()
         shutil.rmtree(base, ignore_errors=True)
-    check(len({one.device for one in assists.values()}) == 1 and all(one.device for one in assists.values()), "每次都认出是同一台电脑")
+    joined = [one for one in assists.values() if one.link]
+    check(all(one.device for one in joined) and len({one.device for one in joined if not one.relayed}) == 1, "每次都认出是同一台电脑")
+    check({one.device for one in joined if one.relayed}.isdisjoint(one.device for one in joined if not one.relayed), "换个服务器地址，编号就不一样")
     print("全部通过" if not bad else f"{len(bad)} 项没过：" + "；".join(bad))
     return len(bad)
 

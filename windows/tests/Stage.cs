@@ -64,6 +64,16 @@ namespace FoxranAssist
                     Thread.Sleep(150);
                     ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
                     break;
+                case "off": if (Must(name).Current.IsEnabled) throw new Exception("「" + name + "」不该能点"); break;
+                case "bottom":  // 命令那一框翻到底
+                    AutomationElement top = AutomationElement.RootElement.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ProcessIdProperty, id));
+                    foreach (ControlType kind in new[] { ControlType.Document, ControlType.Edit })
+                        foreach (AutomationElement box in top.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, kind)))
+                        {
+                            object scroll;
+                            if (box.TryGetCurrentPattern(ScrollPattern.Pattern, out scroll) && ((ScrollPattern)scroll).Current.VerticallyScrollable) { ((ScrollPattern)scroll).SetScrollPercent(ScrollPattern.NoScroll, 100); return ""; }
+                        }
+                    throw new Exception("没有能翻的");
                 case "tick": ((TogglePattern)Must(name).GetCurrentPattern(TogglePattern.Pattern)).Toggle(); break;
                 case "pick": ((SelectionItemPattern)Must(name).GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); break;
                 case "picked": if (!((SelectionItemPattern)Must(name).GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected) throw new Exception("没选着「" + name + "」"); break;
@@ -289,7 +299,7 @@ namespace FoxranAssist
 
         static Live Make(string state, string why, string status, bool control)
         {
-            return new Live(new Uri("http://127.0.0.1:1"), "", "x", new Permits(), null) { State = state, Why = why, Title = "帮你把打印机设成默认", Status = status, Control = control };
+            return new Live(new Uri("http://127.0.0.1:1"), new byte[32], "", "x", new Permits(), null) { State = state, Why = why, Title = "帮你把打印机设成默认", Status = status, Control = control };
         }
 
         public static int Run(string folder)

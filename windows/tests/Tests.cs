@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -18,7 +19,7 @@ namespace FoxranAssist
     {
         public readonly List<string> Asked = new List<string>();
         void Note(string what) { lock (Asked) Asked.Add(what); }
-        public Task<bool> Allow(Op op, CancellationToken stop) { Note("allow:" + op.Title + (op.Place.Length > 0 ? " → " + op.Place : "") + (op.Warning.Length > 0 ? "，" + op.Warning : "")); return Task.FromResult(!op.Title.Contains("拒绝")); }
+        public Task<bool> Allow(Op op, CancellationToken stop) { Note("allow:" + op.Said + (op.Place.Length > 0 ? " → " + op.Place : "") + (op.Warning.Length > 0 ? "，" + op.Warning : "")); return Task.FromResult(!op.Said.Contains("拒绝")); }
         public Task<bool> AllowFolder(Op op, string folder, CancellationToken stop) { Note("folder:" + folder); return Task.FromResult(!folder.EndsWith("secret")); }
         public Task<byte[]> Screenshot(Op op, View view, CancellationToken stop) { Note("shot:" + view.Mode); return Task.FromResult(Tests.Demo()); }
         public Task<bool> AllowList(Op op, CancellationToken stop) { Note("list"); return Task.FromResult(true); }
@@ -54,6 +55,7 @@ namespace FoxranAssist
             Units();
             Wire();
             Guards();
+            try { Sealed(); } catch (Exception odd) { Check(false, "加密 " + odd.GetType().FullName + " " + odd.HResult.ToString("x") + " " + odd.StackTrace); }
             Shots(args[1]);
             Console.WriteLine(bad == 0 ? "OK" : bad + " 项没过");
             return bad;
@@ -238,6 +240,41 @@ namespace FoxranAssist
             return sent / 10.0;
         }
 
+        /// <summary>数是用服务器那边的代码算出来的，两边要一样；改一位、换个位置都要解不开。</summary>
+        static void Sealed()
+        {
+            byte[] key = Seal.Stretch("ABCDEFGHJKMN");
+            Check(Seal.Hex(key) == "f8abe1c69127a3b1104e7b7794c435f4d7df7e4555f3b29195b5c162aa192d55" && Seal.Tag(key) == "9dba7e72d77edb10076896eb6205ddd2", "配对码的钥匙");
+            var box = new SealedBox(Seal.Sub(key, "look"));
+            Check(box.OpenText("look|1", "v8fOW05fL10Z7AGu1h+Dh84D7bc0umRgqbm20Tij60XvNkZC2NlYNM9j3YhYPq+1X0euD3HiuEOhVJOw2hkvLyUFenvrbEIrc+fZQOlKNsc=") == "{\"operator\": \"小林\"}", "解开服务器封的");
+            string made = box.CloseText("a|1", "你好");
+            Check(box.OpenText("a|1", made).TrimEnd() == "你好" && made != box.CloseText("a|1", "你好"), "自己封自己解");
+            Check(Broken(() => box.OpenText("a|2", made)) && Broken(() => new SealedBox(key).OpenText("a|1", made)) && Broken(() => box.OpenText("a|1", "AAAA")) && Broken(() => box.OpenText("a|1", "不是")), "换了编号、换了钥匙都解不开");
+            byte[] raw = Convert.FromBase64String(made);
+            Check(Enumerable.Range(0, raw.Length).All(i => { var other = (byte[])raw.Clone(); other[i] ^= 1; return Broken(() => box.OpenText("a|1", Convert.ToBase64String(other))); }), "改任何一位都解不开");
+            using (var a = new Seal.Fresh())
+            using (var b = new Seal.Fresh())
+            {
+                Check(Convert.FromBase64String(a.Public).Length == 65 && a.Agree(key, b.Public).Length == 32, "换钥匙");
+                foreach (string wrong in new[] { "", "AAAA", "不是", Convert.ToBase64String(new byte[65]), Convert.ToBase64String(new byte[] { 4 }.Concat(new byte[64]).ToArray()), Convert.ToBase64String(new byte[] { 4 }.Concat(Enumerable.Repeat((byte)7, 64)).ToArray()) }) Check(Broken(() => a.Agree(key, wrong)), "假公钥");
+            }
+            var line = new Channel(key, "s", "l", "a", "b");
+            Check(Encoding.UTF8.GetString(line.Open(Convert.FromBase64String("ikR+Uk/BpOTfw4BYN9ircasN6rPRVjasYPjAnToiIDraV/MB61JGYVoOKZmcJrzsgMqgl0IVPQaEJBNLxJ1eEQ=="))) == "\0一" && Encoding.UTF8.GetString(line.Open(Convert.FromBase64String("iZCCpLMLBCG9WJBvncX0DtXJFakiUXDgVmFEPecpx1CL4nDMOeaVDKazRXkeN8PfUqfrskVIntMOJXmUgXNZiA=="))) == "\0二", "实时通道按顺序");
+            Check(Broken(() => new Channel(key, "s", "l", "a", "b").Open(Convert.FromBase64String("iZCCpLMLBCG9WJBvncX0DtXJFakiUXDgVmFEPecpx1CL4nDMOeaVDKazRXkeN8PfUqfrskVIntMOJXmUgXNZiA=="))) && Broken(() => new Channel(key, "s", "l", "a", "c").Open(Convert.FromBase64String("ikR+Uk/BpOTfw4BYN9ircasN6rPRVjasYPjAnToiIDraV/MB61JGYVoOKZmcJrzsgMqgl0IVPQaEJBNLxJ1eEQ=="))), "少一条、别的连接的都解不开");
+            Check(Broken(() => line.Open(line.Close(0, new byte[] { 1 }, 1))), "自己发的送回来不认");
+            var spent = System.Diagnostics.Stopwatch.StartNew();
+            var frame = new byte[160000];
+            for (int i = 0; i < 100; i++) line.Close(1, frame, frame.Length);
+            Console.WriteLine("ok   封一帧 160 KB 要 " + (spent.Elapsed.TotalMilliseconds / 100).ToString("0.00") + " 毫秒");
+        }
+
+        static bool Broken(Action what)
+        {
+            try { what(); return false; }
+            catch (Forged) { return true; }
+            catch (Exception other) { Console.WriteLine("没料到的 " + other.GetType().FullName + " " + other.HResult.ToString("x")); return false; }
+        }
+
         static void Guards()
         {
             double fast = Paced(30, 60, 22), slow = Paced(30, 50, 22), usual = Paced(15, 60, 22), heavy = Paced(30, 60, 45), few = Paced(30, 12, 5);
@@ -269,7 +306,8 @@ namespace FoxranAssist
                 @"C:\Users\别人\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\a.cmd", windows + @"\System32\Tasks\更新", (windows + @"\Tasks\a.job").ToUpperInvariant(), windows + @"\win.ini",
                 home + @"\Documents\WindowsPowerShell\profile.ps1", home + @"\Documents\PowerShell\Microsoft.PowerShell_profile.ps1", home + @"\Documents\WindowsPowerShell\Modules\a\a.psm1", home + @"\AppData\Roaming\Microsoft\Word\STARTUP\a.dotm" })
                 Check(AutoRun.Why(path).Length > 0, "会自动运行 " + path);
-            foreach (string path in new[] { home + @"\Documents\a.txt", home + @"\Desktop\Startup\a.cmd", @"C:\WindowsOld\a.txt", home + @"\Documents\WindowsPowerShell\a.ps1" }) Check(AutoRun.Why(path).Length == 0, "平常的位置 " + path);
+            foreach (string path in new[] { home + @"\Desktop\a.BAT", home + @"\Documents\x.ps1", home + @"\.ssh\authorized_keys", home + @"\AppData\Roaming\discord\settings.json", Path.Combine(Path.GetTempPath(), "a.exe") }) Check(AutoRun.Why(path).Length > 0, "能运行别的东西 " + path);
+            foreach (string path in new[] { home + @"\Documents\a.txt", home + @"\Desktop\Startup\a.md", @"C:\WindowsOld\a.txt", home + @"\Documents\WindowsPowerShell\a.txt", Path.Combine(Path.GetTempPath(), "a.txt") }) Check(AutoRun.Why(path).Length == 0, "平常的位置 " + path);
 
             string folder = Path.Combine(Path.GetTempPath(), "assist" + Guid.NewGuid().ToString("N"));
             foreach (string name in new[] { "home", "home2", "home3", "old", "elsewhere", "app" }) Directory.CreateDirectory(Path.Combine(folder, name));
@@ -312,7 +350,9 @@ namespace FoxranAssist
 
                 // 命令留在后台的程序，协助一结束就没了
                 var bag = new Bag();
-                string text = Shell.Run("(Start-Process ping -ArgumentList '-n 60 127.0.0.1' -WindowStyle Hidden -PassThru).Id", 30, CancellationToken.None, bag).Result;
+                string text;
+                try { text = Shell.Run("(Start-Process waitfor -ArgumentList '/t 90 foxranassisttest' -NoNewWindow -PassThru).Id", 30, CancellationToken.None, bag).Result; }
+                catch (AggregateException odd) { Check(false, "跑命令：" + odd.InnerException.Message); return; }
                 using (var left = System.Diagnostics.Process.GetProcessById(int.Parse(text.Trim())))
                 {
                     Check(!left.HasExited, "命令跑完，它开的程序还在");
@@ -548,11 +588,14 @@ namespace FoxranAssist
             var session = new Session(new Uri(server), robot);
             var ended = new TaskCompletionSource<string>();
             session.Ended += reason => ended.TrySetResult(reason);
-            Offer offer = await session.Look(code);
+            Offer offer;
+            try { offer = await session.Look(code); }
+            catch (ServerSaid said) { Console.WriteLine("said " + said.Message); return 1; }
             Console.WriteLine("offer " + offer.Operator + " " + offer.Minutes);
             // 环境变量里写着这次的权限，比如 run=ask,write_file=always
             foreach (string item in (Environment.GetEnvironmentVariable("PERMITS") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)) session.Permits[item.Split('=')[0]] = item.Split('=')[1];
-            await session.Join(code);
+            try { await session.Join(code); }
+            catch (ServerSaid said) { Console.WriteLine("said " + said.Message); return 1; }
             if (await Task.WhenAny(ended.Task, Task.Delay(80000)) != ended.Task) await session.Leave("测试超时");
             Console.WriteLine("ended " + await ended.Task);
             foreach (string item in robot.Asked) Console.WriteLine("asked " + item);

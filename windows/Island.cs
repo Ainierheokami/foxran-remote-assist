@@ -138,8 +138,9 @@ namespace FoxranAssist
             else if (why == "user") { text = "你在用电脑，对方先停手"; hint = "你停下 3 秒后自动继续"; color = Wait; }
             else
             {
-                text = Live.Status.Length > 0 ? Live.Status : Live.Title.Length > 0 ? Live.Title : Live.Control ? "对方正在操作" : "对方正在看屏幕";
-                hint = Live.Control ? "你一动鼠标对方就停手，Ctrl+Alt+F12 马上停止" : "对方只能看，Ctrl+Alt+F12 马上停止";
+                string says = Live.Status.Length > 0 ? Live.Status : Live.Title;
+                text = Live.Control ? "对方正在操作" : "对方正在看屏幕";  // 对方写的话要标明是对方说的，免得冒充这个程序
+                hint = says.Length > 0 ? "对方说：" + says : Live.Control ? "你一动鼠标对方就停手，Ctrl+Alt+F12 马上停止" : "对方只能看，Ctrl+Alt+F12 马上停止";
             }
             string state = Live.State + why + asking;
             if (state != shown) { shown = state; stayUntil = Environment.TickCount + StayMs; }  // 情况变了就展开给人看一眼

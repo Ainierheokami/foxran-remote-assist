@@ -110,7 +110,8 @@ namespace FoxranAssist
         const int Retries = 3, DeadMs = 15000;
 
         readonly Uri address;
-        readonly string token;
+        readonly byte[] link;
+        readonly string sid;
         readonly Permits permits;
         readonly Func<string, bool, CancellationToken, Task<bool>> agree;
         readonly CancellationTokenSource stop = new CancellationTokenSource();
@@ -127,6 +128,7 @@ namespace FoxranAssist
 
         Task tail = Task.FromResult(true);  // 发送一个接一个，这是最后一个
         volatile ClientWebSocket socket;
+        volatile Channel channel;  // 和 socket 一起换
         ClientWebSocket begun;  // 这条连接已经说过 start 了
         volatile Viewer viewer;
         Hands hands;
@@ -144,10 +146,11 @@ namespace FoxranAssist
         public Action<Spot> Dodge = delegate { };
         public bool TheirMouse { get { Guard now = guard; return now == null || now.TheirMouse; } }
 
-        public Live(Uri server, string token, string id, Permits permits, Func<string, bool, CancellationToken, Task<bool>> agree)
+        public Live(Uri server, byte[] link, string sid, string id, Permits permits, Func<string, bool, CancellationToken, Task<bool>> agree)
         {
             address = AddressOf(server);
-            this.token = token;
+            this.link = link;
+            this.sid = sid;
             this.permits = permits;
             this.agree = agree;
             Id = id;
@@ -197,8 +200,9 @@ namespace FoxranAssist
                     await ws.ConnectAsync(address, limit.Token).ConfigureAwait(false);
                 }
                 flow.Clear();
-                socket = ws;
-                Task ignored = Say(new Dictionary<string, object> { { "t", "hello" }, { "token", token }, { "id", Id } });
+                string a = Seal.Hex(Seal.Random(16));
+                byte[] hello = Encoding.UTF8.GetBytes(Pick.Write(new Dictionary<string, object> { { "t", "hello" }, { "sid", sid }, { "id", Id }, { "a", a } }));
+                await ws.SendAsync(new ArraySegment<byte>(hello), WebSocketMessageType.Text, true, stop.Token).ConfigureAwait(false);
                 var part = new ArraySegment<byte>(new byte[16384]);
                 using (var whole = new MemoryStream())
                     while (over == 0)
@@ -212,17 +216,33 @@ namespace FoxranAssist
                         whole.Write(part.Array, 0, got.Count);
                         if (whole.Length > 2000000) throw new InvalidOperationException("太长");
                         if (!got.EndOfMessage) continue;
-                        if (got.MessageType == WebSocketMessageType.Text) Take(ws, Pick.Parse(Encoding.UTF8.GetString(whole.GetBuffer(), 0, (int)whole.Length)));
+                        byte[] data = whole.ToArray();
                         whole.SetLength(0);
+                        if (socket != ws)
+                        {
+                            // 第一句是对面的随机数，之后的都要解得开；解不开就断掉重连
+                            string b = Pick.Text(Pick.Parse(Encoding.UTF8.GetString(data)), "b");
+                            if (got.MessageType != WebSocketMessageType.Text || b.Length != 32) throw new Forged();
+                            channel = new Channel(link, sid, Id, a, b);
+                            socket = ws;
+                            Task ignored = Say("here");
+                            continue;
+                        }
+                        if (got.MessageType != WebSocketMessageType.Binary) throw new Forged();
+                        byte[] plain = channel.Open(data);
+                        if (plain.Length > 0 && plain[0] == 0) Take(ws, Pick.Parse(Encoding.UTF8.GetString(plain, 1, plain.Length - 1)));
                     }
             }
         }
 
-        Task Queue(ClientWebSocket ws, byte[] data, int length, WebSocketMessageType kind)
+        Task Queue(ClientWebSocket ws, byte[] data, int length, byte kind)
         {
+            Channel way = channel;
+            if (socket != ws) return Task.FromResult(true);
             lock (sending)
                 return tail = tail.ContinueWith(before => {
-                    return ws.State == WebSocketState.Open ? ws.SendAsync(new ArraySegment<byte>(data, 0, length), kind, true, stop.Token) : Task.FromResult(true);
+                    // 编号跟着发送的顺序走，所以排到了才封
+                    return ws.State == WebSocketState.Open ? ws.SendAsync(new ArraySegment<byte>(way.Close(kind, data, length)), WebSocketMessageType.Binary, true, stop.Token) : Task.FromResult(true);
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
         }
 
@@ -230,8 +250,8 @@ namespace FoxranAssist
         {
             ClientWebSocket ws = socket;
             if (ws == null) return Task.FromResult(true);
-            byte[] text = Encoding.UTF8.GetBytes(Pick.Write(data));
-            return Queue(ws, text, text.Length, WebSocketMessageType.Text);
+            byte[] text = Encoding.UTF8.GetBytes(Seal.Even(Pick.Write(data)));
+            return Queue(ws, text, text.Length, 0);
         }
 
         Task Say(string what, string key = null, object value = null)
@@ -309,7 +329,7 @@ namespace FoxranAssist
                         acked.Set();
                         break;
                     case "stop":
-                        End(Clean(Pick.Text(data, "reason", "对方结束了操作"), 60), false);
+                        End("对方说：" + Clean(Pick.Text(data, "reason", "操作结束了"), 60), false);
                         break;
                 }
             }
@@ -628,7 +648,7 @@ namespace FoxranAssist
                     packing = clock.Elapsed.TotalMilliseconds - packing;
                     double waiting = clock.Elapsed.TotalMilliseconds;
 #endif
-                    Queue(ws, packet, length, WebSocketMessageType.Binary).Wait();
+                    Queue(ws, packet, length, 1).Wait();
 #if TESTS
                     if (changed) Speed.Note(grabbing, packing, clock.Elapsed.TotalMilliseconds - waiting, length);
 #endif

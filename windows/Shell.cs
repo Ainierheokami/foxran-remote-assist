@@ -16,6 +16,7 @@ namespace FoxranAssist
 
         public static async Task<string> Run(string command, int seconds, CancellationToken stop, Bag bag)
         {
+            if (command.IndexOf('\0') >= 0) throw new InvalidOperationException("命令里有看不见的结束符，跑的会和显示的不一样，不运行");
             string script = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;$OutputEncoding=[Console]::OutputEncoding;" + command;
             var info = new ProcessStartInfo {
                 FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe"),

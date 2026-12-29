@@ -236,6 +236,9 @@ namespace FoxranAssist
             if (Under(path, windows)) return "这是 Windows 自己的文件夹：改了可能开机就自动运行，也可能让系统出问题";
             if (Regex.IsMatch(low, @"\\(windowspowershell|powershell)\\([^\\]*\\)*[^\\]*(profile[^\\]*\.ps1|\.psm1|\.psd1)$")) return "以后每次打开 PowerShell 都会自动运行它，协助结束了也一样";
             if (Regex.IsMatch(low, @"\\(word\\startup|excel\\xlstart|microsoft\\addins|office\d*\\(startup|xlstart))\\")) return "以后每次打开 Office 都会自动运行它，协助结束了也一样";
+            if (Regex.IsMatch(low, @"\.(exe|com|scr|pif|dll|ocx|cpl|sys|msi|msp|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|mjs|cjs|wsf|wsh|hta|reg|lnk|url|jar|py|pyw|sh|asar|node|gadget|inf|application|appref-ms|chm|docm|dotm|xlsm|xltm|xlam|pptm|ppam)$")) return "这是能运行的文件：以后有人或者别的程序打开它，就等于运行了对方写的东西";
+            if (Regex.IsMatch(low, @"\\\.(ssh|git|aws|kube|docker)\\")) return "这里放的是登录凭据或者工具的设置：改了可能让别人登录，也可能自动运行东西";
+            if (low.Contains(@"\appdata\") && !Under(path, Path.GetTempPath())) return "这里放的是别的程序的数据和设置：改了可能让那些程序运行对方写的东西";
             return "";
         }
         const string Boot = "以后每次开机登录都会自动运行它，协助结束了也一样";
