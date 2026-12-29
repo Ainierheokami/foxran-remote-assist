@@ -458,7 +458,7 @@ namespace FoxranAssist
                         Snap(window, folder, op == nasty ? "4-ask-long" : "4-ask-startup", tall);
                         foreach (string name in new[] { "拒绝", "同意" }) Check(Seen(window, name, tall), "按钮看得见 " + name + " " + tall);
                     }
-                    string words = Words((DependencyObject)window.Content);
+                    string words = Words(Shown(window));
                     if (op == nasty) Check(words.Contains("个字没显示") && words.Contains("‹U+202E›"), "没显示全的写明白");
                     else Check(words.Contains("每次开机登录都会自动运行") && !words.Contains("不用再问我"), "写到启动文件夹：写明后果，不能勾以后不问");
                     stop.Cancel();
@@ -486,7 +486,7 @@ namespace FoxranAssist
                 {
                     Task<bool> one = window.AllowLive("帮你把打印机设成默认", control, stop.Token);
                     Snap(window, folder, control ? "7-live-control" : "7-live-look");
-                    Check(Words((DependencyObject)window.Content).Contains("不用再问我") != control, "键盘鼠标没有“以后都不用问”");
+                    Check(Words(Shown(window)).Contains("不用再问我") != control, "键盘鼠标没有“以后都不用问”");
                     stop.Cancel();
                     Pump(300);
                     Check(one.IsCompleted && !one.Result, "实时操控结束时当拒绝");
@@ -546,17 +546,22 @@ namespace FoxranAssist
         /// <summary>那个按钮整个都在窗口里，也没有被上面的滚动区裁掉。</summary>
         static bool Seen(MainWindow window, string name, int tall)
         {
-            var root = (FrameworkElement)window.Content;
+            var root = Shown(window);
             var button = Inside(root).OfType<System.Windows.Controls.Button>().Last(one => (one.Content as string) == name);
             Rect at = button.TransformToAncestor(root).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
             for (DependencyObject up = button; up != null; up = VisualTreeHelper.GetParent(up)) if (up is System.Windows.Controls.ScrollViewer) return false;
             return at.Height > 30 && at.Top >= 0 && at.Bottom <= tall && at.Right <= 420;
         }
 
+        /// <summary>有弹窗看弹窗，没有就看主窗口。</summary>
+        static FrameworkElement Shown(MainWindow window) { return (FrameworkElement)(window.Asked ?? window).Content; }
+
         static void Snap(MainWindow window, string folder, string name, int tall = 770)
         {
             Pump(1100);
-            Draw((FrameworkElement)window.Content, window.Background, 420, tall, System.IO.Path.Combine(folder, name + ".png"));
+            FrameworkElement root = Shown(window);
+            if (window.Asked != null) { root.Measure(new Size(420, tall)); tall = (int)Math.Ceiling(root.DesiredSize.Height); }  // 弹窗有多高算多高
+            Draw(root, window.Background, 420, tall, System.IO.Path.Combine(folder, name + ".png"));
         }
 
         public static void Draw(FrameworkElement content, Brush back, int w, int h, string file)

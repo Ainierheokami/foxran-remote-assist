@@ -44,6 +44,15 @@ namespace FoxranAssist
         [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr window, int index, int value);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, int flags);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
+        [StructLayout(LayoutKind.Sequential)] struct FlashInfo { public int Size; public IntPtr Window; public int Flags, Count, Every; }
+        [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
+        /// <summary>任务栏图标闪，闪到不用闪为止。</summary>
+        public static void Flash(IntPtr window, bool on)
+        {
+            if (window == IntPtr.Zero) return;
+            var info = new FlashInfo { Size = Marshal.SizeOf(typeof(FlashInfo)), Window = window, Flags = on ? 2 | 4 : 0 };
+            FlashWindowEx(ref info);
+        }
         [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr window, int affinity);
         [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, int flags);
         [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr window);
@@ -104,6 +113,17 @@ namespace FoxranAssist
                 return GetUserObjectInformation(desktop, 2, name, name.Capacity * 2, out need) && name.ToString() != "Default";
             }
             finally { CloseDesktop(desktop); }
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(int thread);
+        [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+        [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW")] static extern bool AskDesktop(IntPtr desktop, int what, out int value, int size, out int need);
+
+        /// <summary>人现在看得到我们这个桌面。锁着屏就不用出声了。</summary>
+        public static bool InSight()
+        {
+            int yes, need;
+            return !AskDesktop(GetThreadDesktop(GetCurrentThreadId()), 6, out yes, 4, out need) || yes != 0;
         }
 
         public static string ProgramOf(int id)

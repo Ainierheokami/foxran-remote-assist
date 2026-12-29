@@ -52,7 +52,7 @@ namespace FoxranAssist
 
     public class Session
     {
-        public const string Version = "3.0";
+        public const string Version = "3.1";
         const int MaxText = 200000, MaxFile = 4000000, MaxReply = 6000000;
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 32000000 };
 

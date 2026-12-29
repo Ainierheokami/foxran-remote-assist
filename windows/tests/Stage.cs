@@ -66,7 +66,7 @@ namespace FoxranAssist
                     break;
                 case "off": if (Must(name).Current.IsEnabled) throw new Exception("「" + name + "」不该能点"); break;
                 case "bottom":  // 命令那一框翻到底
-                    AutomationElement top = AutomationElement.RootElement.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ProcessIdProperty, id));
+                    foreach (AutomationElement top in AutomationElement.RootElement.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ProcessIdProperty, id)))
                     foreach (ControlType kind in new[] { ControlType.Document, ControlType.Edit })
                         foreach (AutomationElement box in top.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, kind)))
                         {
@@ -81,6 +81,20 @@ namespace FoxranAssist
                 case "where":
                     System.Windows.Rect rect = Must(name).Current.BoundingRectangle;
                     return (int)rect.X + " " + (int)rect.Y + " " + (int)rect.Width + " " + (int)rect.Height;
+                case "min": ((WindowPattern)Must("Foxran 远程协助").GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Minimized); break;
+                case "small": if (((WindowPattern)Must("Foxran 远程协助").GetCurrentPattern(WindowPattern.Pattern)).Current.WindowVisualState != WindowVisualState.Minimized) throw new Exception("主窗口不该自己出来"); break;
+                case "popup":  // 右下角、置顶、整个在屏幕里
+                    Thread.Sleep(400);
+                    AutomationElement popup = Must("Foxran 远程协助：等你选择");
+                    var at = new IntPtr(popup.Current.NativeWindowHandle);
+                    Win.Edges edges;
+                    Win.GetWindowRect(at, out edges);
+                    Rectangle area = WinForms.Screen.PrimaryScreen.WorkingArea;
+                    if ((Win.GetWindowLong(at, -20) & 8) == 0) throw new Exception("弹窗没有置顶");
+                    if (!area.Contains(Rectangle.FromLTRB(edges.Left, edges.Top, edges.Right, edges.Bottom)) || area.Right - edges.Right > 60 || area.Bottom - edges.Bottom > 60 || edges.Bottom - edges.Top < 200)
+                        throw new Exception("弹窗位置不对 " + edges.Left + " " + edges.Top + " " + edges.Right + " " + edges.Bottom + "，屏幕 " + area);
+                    break;
+                case "close": ((WindowPattern)Must(name).GetCurrentPattern(WindowPattern.Pattern)).Close(); break;
                 case "exit": if (!System.Diagnostics.Process.GetProcessById(id).WaitForExit(8000)) throw new Exception("程序没退出"); break;
                 default: throw new Exception("不会 " + verb);
             }

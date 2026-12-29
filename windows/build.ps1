@@ -6,7 +6,7 @@ $references = @('System.dll', 'System.Core.dll', 'System.Numerics.dll', 'System.
     'WPF\WindowsBase.dll', 'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll', 'WPF\UIAutomationTypes.dll', 'WPF\UIAutomationProvider.dll', 'WPF\UIAutomationClient.dll') | ForEach-Object { '/r:' + (Join-Path $framework $_) }
 $assets = Join-Path $PSScriptRoot 'assets'
 $common = @('/nologo', '/utf8output', '/codepage:65001', '/optimize+', '/unsafe', '/platform:anycpu', '/warn:3', "/win32manifest:$PSScriptRoot\app.manifest", "/win32icon:$assets\app.ico", "/resource:$assets\logo.png,logo.png") + $references
-$sources = @('Win.cs', 'Protocol.cs', 'Safe.cs', 'Seal.cs', 'Card.cs', 'Duplicate.cs', 'Peek.cs', 'Capture.cs', 'Parts.cs', 'Input.cs', 'Live.cs', 'Session.cs', 'Shell.cs', 'Styles.cs', 'Island.cs', 'MainWindow.cs', 'Program.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$sources = @('Win.cs', 'Protocol.cs', 'Safe.cs', 'Seal.cs', 'Card.cs', 'Duplicate.cs', 'Peek.cs', 'Capture.cs', 'Parts.cs', 'Input.cs', 'Live.cs', 'Session.cs', 'Shell.cs', 'Styles.cs', 'Island.cs', 'Popup.cs', 'MainWindow.cs', 'Program.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & "$framework\csc.exe" $common '/target:winexe' "/out:$Out\FoxranAssist.exe" $sources
 if ($LASTEXITCODE) { exit 1 }
 if ($Tests) {

@@ -158,10 +158,12 @@ namespace FoxranAssist
         /// <summary>协助时别自动睡眠，睡了就断线。屏幕照常可以关，结束就恢复。</summary>
         static void StayAwake(bool on) { SetThreadExecutionState(on ? 0x80000001u : 0x80000000u); }
 
-        void RoundCorners()
+        void RoundCorners() { Round(new WindowInteropHelper(this).Handle); }
+
+        public static void Round(IntPtr window)
         {
             int round = 2;
-            try { DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 33, ref round, 4); }  // Win10 没有这个属性，返回错误码而已
+            try { DwmSetWindowAttribute(window, 33, ref round, 4); }  // Win10 没有这个属性，返回错误码而已
             catch (DllNotFoundException) { }
         }
 
@@ -276,7 +278,7 @@ namespace FoxranAssist
             stack.Children.Add(where);
 
             var foot = new StackPanel();
-            foreach (TextBlock tip in new[] { Say("陌生来电，或者自称客服、公安让你打开的，请关掉", 13, Amber, true), Say("只在你主动打开时运行，关掉窗口就断开", 12, Gray, false, 6) })
+            foreach (TextBlock tip in new[] { Say("温馨提醒：只让你认识、信得过的人连接", 13, Amber, true), Say("只在你主动打开时运行，关掉窗口就断开", 12, Gray, false, 6) })
             {
                 tip.TextAlignment = TextAlignment.Center;
                 foot.Children.Add(tip);
@@ -635,13 +637,12 @@ namespace FoxranAssist
         {
             try { await asking.WaitAsync(stop); }
             catch (OperationCanceledException) { return false; }
-            bool small = WindowState == WindowState.Minimized;
             if (island != null) island.Asking = true;
             try { return await AskNow(fill, no, yes, seconds, stop, kinds, more); }
             finally
             {
                 asking.Release();
-                if (island != null) { island.Asking = false; if (small && IsVisible) WindowState = WindowState.Minimized; }  // 别挡着正在操作的地方
+                if (island != null) island.Asking = false;
             }
         }
 
@@ -664,7 +665,8 @@ namespace FoxranAssist
             TextBlock note = Say(seconds + " 秒内没有选择会自动拒绝", 12, Gray, false, 8);
             note.HorizontalAlignment = HorizontalAlignment.Center;
             foot.Children.Add(note);
-            Cover(stack, foot);
+            popup = new Popup(this, stack, foot, seconds);
+            popup.Closed += delegate { answer.TrySetResult(false); };
             // 刚弹出来的一瞬间不让点「同意」：客户可能正在点别的东西
             agree.IsEnabled = false;
             var ready = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
@@ -677,28 +679,25 @@ namespace FoxranAssist
                 agree.IsEnabled = true;
             };
             ready.Start();
-            refuse.Focus();
-            ComeForward();
+            FocusManager.SetFocusedElement(popup, refuse);
+            if (IsVisible) popup.Pop();
             using (stop.Register(delegate { answer.TrySetResult(false); }))
             {
                 Task first = await Task.WhenAny(answer.Task, Task.Delay(seconds * 1000));
                 bool agreed = first == answer.Task && answer.Task.Result && !stop.IsCancellationRequested;
-                Uncover();
+                ready.Stop();
+                popup.Close();
+                popup = null;
                 if (agreed && kinds != null && always.IsChecked == true) session.StopAsking(kinds);
                 return agreed;
             }
         }
 
         TextBox mustRead;
-
-        void ComeForward()
-        {
-            if (!IsVisible) return;
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            Topmost = true;
-            Topmost = false;
-            Activate();
-        }
+        Popup popup;
+#if TESTS
+        public Window Asked { get { return popup; } }
+#endif
 
         Task<T> OnScreen<T>(Func<Task<T>> act) { return Dispatcher.InvokeAsync(act).Task.Unwrap(); }
 
@@ -802,9 +801,10 @@ namespace FoxranAssist
             return OnScreen(async delegate {
                 double before = Opacity;
                 Opacity = 0;  // 自己不入镜
+                if (popup != null) popup.Opacity = 0;
                 BitmapSource shot;
                 try { await Task.Delay(250); shot = Screen.Capture(view); }
-                finally { Opacity = before; }
+                finally { Opacity = before; if (popup != null) popup.Opacity = 1; }
                 return op.Auto ? Screen.Encode(shot) : await AskPicture(op, shot, stop);
             });
         }
@@ -825,6 +825,7 @@ namespace FoxranAssist
                     if (editor != null) { editor.Activate(); return; }
                     editor = new Redact(this, shot, hidden);
                     editor.Closed += delegate { editor = null; final = Screen.Cover(shot, hidden); preview.Source = final; };
+                    if (popup != null && popup.IsVisible) editor.Owner = popup;  // 盖在弹窗上面
                     editor.Show();
                 };
                 preview.MouseLeftButtonUp += delegate { edit(); };

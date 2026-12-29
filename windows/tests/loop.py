@@ -551,7 +551,7 @@ async def window(out, work):
 
     try:
         app = psutil.Process(int((await ui.wait("ok", seconds=20)).split()[1]))
-        await ui.do("find 陌生来电，或者自称客服、公安让你打开的，请关掉")
+        await ui.do("find 温馨提醒：只让你认识、信得过的人连接")
         await ui.do("code AAAA-AAAA-AAAA")
         await ui.do("click 连接")
         await ui.do("find 配对码不对或已过期，请重新索取")
@@ -604,10 +604,14 @@ async def window(out, work):
         await ui.do("find 对方说要做：第四件")
         await ui.do("click 拒绝")
         check((await job)["state"] == "refused", "改回每次都问")
+        await ui.do("min x")
         job = later("第五件")
         await ui.do("find 对方说要做：第五件")
-        await ui.do("click 拒绝")
-        await job
+        await ui.do("popup x")
+        await ui.do("small x")
+        await ui.do("close Foxran 远程协助：等你选择")
+        check((await job)["state"] == "refused", "主窗口收着也弹在右下角，关掉弹窗当拒绝")
+        await ui.do("gone Foxran 远程协助：等你选择")
         check("秒以后才能再问" in (await later("第六件"))["text"], "连着拒绝两次就不再弹")
         await ui.do("click 断开连接")
         await ui.do("find 协助已结束")
