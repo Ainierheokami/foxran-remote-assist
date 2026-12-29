@@ -127,6 +127,7 @@
 {"t": "parts", "ok": true, "window": "0x50a2", "title": "打印机", "more": false, "parts": [{"n": 12, "type": "button", "name": "确定", "rect": [x, y, w, h]}]}
 {"t": "parts", "ok": false, "text": "那个程序现在没有响应"}
 {"t": "bye", "text": "对方停止了操控"}
+{"t": "bye", "text": "那个窗口关了", "by": "program"}
 ```
 
 `paused.why`：`user` 对方动了键鼠，`button` 点了暂停，`secure` 系统切到了管理员确认或锁屏。暂停时正在做的动作立刻停、松开所有按键，没做完的 act 回 `ok: false`；暂停期间收到的 act 也直接回 `ok: false`，画面照常发。`user` 在对方停手 3 秒后自动恢复；`button` 要对方点继续；`secure` 等回到普通桌面。
@@ -187,6 +188,7 @@
 - `ack` 表示这一帧和之前的都收到了。
 - 画面允许、`control` 是 never 时，`control: true` 的 start 不整场拒绝，回 `ready` 且 `control: false`，只给看。
 - 画面进行中对方改了 screenshot：改成 never 马上停；screenshot 或 control 从 always 改成 ask，没弹窗问过就开了的那一场也停，再开会弹窗；问过的接着用。停的时候都回 `bye`。
+- `refused`、`bye` 带 `"by": "program"` 的不是主人的意思：权限没开、窗口关了、游戏是用管理员身份开的这些，原因没了马上能再要。没带的当成主人不愿意。
 - 对方自己停掉一场（`bye`）以后，服务器不要自动再开。客户端也拦着：主人亲手停的，screenshot（能操作的那种还有 control）从 always 退回 ask，马上告诉服务器，再开会弹窗。
 - 坐标要落在那一帧图里，出界回 `ok: false`。
 - 画面是 window 时，要打字、按键但最前面的不是那个程序，回 `ok: false`，提示先点一下；点击时窗口被挡住会先提到前面。

@@ -462,7 +462,7 @@ namespace FoxranAssist
                     try { yes = await agree(Title, control, Aim, stop.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) { }
                     catch (Wrong cooled) { why = cooled.Message; }  // 刚连着拒绝过，没有再问
-                    if (!yes) { Refuse(why); return; }
+                    if (!yes) { Refuse(why, true); return; }
                     asked = true;
                 }
                 lock (allowing)
@@ -504,10 +504,11 @@ namespace FoxranAssist
             Show("on");
         }
 
-        void Refuse(string text)
+        /// <summary>asked：是主人看着弹窗没同意。别的是程序自己回绝的，原因没了马上能再要。</summary>
+        void Refuse(string text, bool asked = false)
         {
             if (over != 0) return;
-            Say("refused", "text", text);
+            Say(asked ? new Dictionary<string, object> { { "t", "refused" }, { "text", text } } : new Dictionary<string, object> { { "t", "refused" }, { "text", text }, { "by", "program" } });
             End(text, false);
         }
 
@@ -556,7 +557,7 @@ namespace FoxranAssist
                 if (now - checkedAt >= 150) { pauses.Secure = Win.SecureDesktop(); checkedAt = now; }
                 string why = pauses.Why(now);
                 if (!Control && why == "user") why = "";  // 只是看，不碍事
-                if (fence != null && fence.Gone) { End("那个窗口关了", true); return; }
+                if (fence != null && fence.Gone) { Say(new Dictionary<string, object> { { "t", "bye" }, { "text", "那个窗口关了" }, { "by", "program" } }); End("那个窗口关了", false); return; }
                 Hands doing = hands;
                 if (doing != null && why != "secure") doing.ReleaseStuck();
                 if (doing != null) doing.Mind();
@@ -653,7 +654,7 @@ namespace FoxranAssist
                     catch (Wrong wrong)
                     {
                         if (wrong.Message.Length > 0) Say(new Dictionary<string, object> { { "t", "view" }, { "ok", false }, { "text", wrong.Message } });
-                        if (now == null && fence != null) { End("那个窗口关了", true); return; }
+                        if (now == null && fence != null) { Say(new Dictionary<string, object> { { "t", "bye" }, { "text", "那个窗口关了" }, { "by", "program" } }); End("那个窗口关了", false); return; }
                         if (now == null) viewer = now = new Viewer(new View { Fps = want.Fps, Max = want.Max, Quality = want.Quality }, ++views);  // 一开始就没有能看的，先看主屏
                     }
                 }

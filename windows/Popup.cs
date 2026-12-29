@@ -1,6 +1,7 @@
 // 要客户点头的时候弹出来的小窗口：在屏幕右下角，压在别的窗口上面，出声提醒，但不抢正在打的字。
 // 不从画面里藏起来：客户自己可能也在用远程桌面看这台电脑，藏了就看不到。对方点不了它，见 Input.cs。
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -56,7 +57,7 @@ namespace FoxranAssist
             Content = new Border { Background = Brushes.White, BorderBrush = MainWindow.Of("#C2803D"), BorderThickness = new Thickness(1), Child = frame };
 
             PreviewKeyDown += delegate(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { e.Handled = true; Close(); } };
-            SizeChanged += delegate { Put(); };
+            SizeChanged += delegate { Put(); Dispatcher.BeginInvoke(new Action(Put)); };
             Closed += delegate { timer.Stop(); Win.Flash(Main, false); };
             remindAt = Environment.TickCount + seconds * 500;
             timer.Tick += delegate {
@@ -91,11 +92,17 @@ namespace FoxranAssist
         void Put()
         {
             if (moved || !IsVisible) return;
-            Rect area = SystemParameters.WorkArea;
-            double x = middle ? main.Left + (main.Width - ActualWidth) / 2 : area.Right - ActualWidth - Gap, y = middle ? main.Top + (main.ActualHeight - ActualHeight) / 2 : area.Bottom - ActualHeight - Gap;
-            if (middle && x > SystemParameters.VirtualScreenLeft) { Left = x; Top = Math.Max(SystemParameters.VirtualScreenTop, y); return; }  // 主窗口可能在副屏上
-            Left = Math.Max(area.Left, Math.Min(area.Right - ActualWidth, x));
-            Top = Math.Max(area.Top, Math.Min(area.Bottom - ActualHeight, y));
+            // 按屏幕上的像素摆：开着时换了缩放、副屏缩放不一样，WPF 自己的坐标都会算错
+            Win.Edges self, over;
+            if (!Win.GetWindowRect(new WindowInteropHelper(this).Handle, out self)) return;
+            int wide = self.Right - self.Left, high = self.Bottom - self.Top;
+            bool above = Win.GetWindowRect(Main, out over) && middle;
+            Desktop.Monitor screen = Desktop.Screens().OrderByDescending(one => above ? one.Rect.Cut(over.Box).W * one.Rect.Cut(over.Box).H : one.Primary ? 1 : 0).FirstOrDefault();
+            if (screen == null) return;
+            int gap = (int)(Gap * screen.Scale), x = above ? over.Left + (over.Right - over.Left - wide) / 2 : screen.Work.Right - wide - gap, y = above ? over.Top + (over.Bottom - over.Top - high) / 2 : screen.Work.Bottom - high - gap;
+            x = Math.Max(screen.Work.X, Math.Min(screen.Work.Right - wide, x));
+            y = Math.Max(screen.Work.Y, Math.Min(screen.Work.Bottom - high, y));
+            Win.SetWindowPos(new WindowInteropHelper(this).Handle, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
         }
     }
 }

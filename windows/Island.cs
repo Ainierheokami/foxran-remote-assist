@@ -2,6 +2,7 @@
 // 对方只是看的时候一直收成小条，鼠标移上去才展开：画面可能一天里开开关关很多次。
 // 除了狐狸图标（拖动用）和按钮，别的地方都点得穿，不挡对方用电脑。
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -123,6 +124,10 @@ namespace FoxranAssist
             if (Visible_) { Win.SetWindowDisplayAffinity(handle, 0); hidden = false; }
 #endif
             timer.Start();
+            // 屏幕上边正中，按像素摆：开着时换了缩放，上面按 WPF 坐标算的会偏
+            Win.Edges self;
+            Desktop.Monitor screen = Desktop.Screens().FirstOrDefault(one => one.Primary);
+            if (screen != null && Win.GetWindowRect(handle, out self)) Win.SetWindowPos(handle, IntPtr.Zero, screen.Rect.X + (screen.Rect.W - (self.Right - self.Left)) / 2, screen.Work.Y + (int)(8 * screen.Scale), 0, 0, 0x0001 | 0x0004 | 0x0010);
         }
 
         void OnChanged() { Dispatcher.BeginInvoke(new Action(Refresh)); }
