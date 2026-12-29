@@ -928,6 +928,7 @@ async def playing(out, ui, assist, target, handle):
     try:
         await other.wait("ready", seconds=20)
         await other.tell("at 1050 180")
+        await other.wait("did")  # 挪开了再动手，不然会因为被它挡着而停
         # 转到一半、按着键的时候前台被抢走
         await assist.act({"do": "press", "scan": 17}, on=zero)
         seq = await assist.act({"do": "turn", "dx": 100, "dy": 0, "ms": 2500}, on=zero, wait=False)
