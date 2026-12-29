@@ -264,6 +264,14 @@ namespace FoxranAssist
         /// <summary>对方停的：先松手，再告诉服务器。</summary>
         public void Stop(string reason) { End(reason, true); }
 
+        /// <summary>电脑的主人亲手停的。以后再要看，得重新问，见 Session.OpenLive。</summary>
+        public void Halt(string reason)
+        {
+            if (over == 0) ByOwner = true;
+            End(reason, true);
+        }
+        public volatile bool ByOwner;
+
         void End(string reason, bool tell)
         {
             if (Interlocked.Exchange(ref over, 1) != 0) return;
@@ -429,7 +437,7 @@ namespace FoxranAssist
             if (guard == null)
             {
                 guard = new Guard();
-                guard.Emergency = delegate { Stop("对方按了停止"); };
+                guard.Emergency = delegate { Halt("对方按了停止"); };
                 new Thread(Watch) { IsBackground = true, Name = "看着", Priority = ThreadPriority.AboveNormal }.Start();
             }
             // 分不清是不是对方在动，就不敢替他动

@@ -503,7 +503,7 @@ namespace FoxranAssist
                     Snap(window, folder, control ? "7-live-control" : "7-live-look");
                     string words = Words(Shown(window));
                     Check(words.Contains("不用再问我") != control, "键盘鼠标没有“以后都不用问”");
-                    Check(control || (words.Contains("不能操作") && words.Contains("传到协助人的服务器") && words.Contains("核实不了")), "只看的说清楚画面去哪、谁能看、保证不了什么");
+                    Check(control || (words.Contains("不能操作") && words.Contains("传到协助人的服务器") && words.Contains("管不到")), "只看的说清楚画面去哪、谁能看、保证不了什么");
                     stop.Cancel();
                     Pump(300);
                     Check(one.IsCompleted && !one.Result, "实时操控结束时当拒绝");

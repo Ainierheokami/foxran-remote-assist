@@ -318,6 +318,8 @@ namespace FoxranAssist
                 op.Finished = true;
                 op.Status = live.Began ? "已结束" : "没有开始";
                 op.Output = live.Ending;
+                // 主人刚亲手停掉，不能因为设过「直接允许」就又自己开回来
+                if (live.ByOwner && ended == 0 && Permits[Permits.Picture] == Permits.Always) SetPermits(new Dictionary<string, string> { { Permits.Picture, Permits.Ask } });
                 lock (livesOver)
                 {
                     Live = null;

@@ -80,7 +80,7 @@ namespace FoxranAssist
             words.Children.Add(main);
             words.Children.Add(more);
             pause = Small("暂停", "Pill", delegate { Live.Pause(Live.Why != "button"); });
-            stop = Small("停止", "PillStop", delegate { Live.Stop("对方停止了操控"); });
+            stop = Small("停止", "PillStop", delegate { Live.Halt("对方停止了操控"); });
             buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             buttons.Children.Add(pause);
             buttons.Children.Add(stop);

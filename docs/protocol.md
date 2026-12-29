@@ -182,7 +182,7 @@
 - `ack` 表示这一帧和之前的都收到了。
 - 画面允许、`control` 是 never 时，`control: true` 的 start 不整场拒绝，回 `ready` 且 `control: false`，只给看。
 - 画面进行中对方改了 screenshot：改成 never 马上停；从 always 改成 ask，只看的那种也停（多半没问过就开了），再开会弹窗；能操作的那种开始前问过，接着用。停的时候都回 `bye`。
-- 对方自己停掉只看的一场（`bye`）以后，服务器不要自动再开：screenshot 是 always 时客户端不会再问，等于没停。
+- 对方自己停掉只看的一场（`bye`）以后，服务器不要自动再开。客户端也拦着：主人亲手停的，screenshot 从 always 退回 ask，马上告诉服务器，再开会弹窗。
 - 坐标要落在那一帧图里，出界回 `ok: false`。
 - 画面是 window 时，要打字、按键但最前面的不是那个程序，回 `ok: false`，提示先点一下；点击时窗口被挡住会先提到前面。
 - `dx` 正数往右。取消、暂停、出错都会松开 down 按住的；act 正常做完不松，down 可以跨 act。

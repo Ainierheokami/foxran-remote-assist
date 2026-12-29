@@ -481,8 +481,8 @@ namespace FoxranAssist
             seen = Say("", 13);
             seen.VerticalAlignment = VerticalAlignment.Center;
             AutomationProperties.SetLiveSetting(seen, AutomationLiveSetting.Polite);
-            unshare = Push("停止共享", "Small", delegate { Live live = session.Live; if (live != null) live.Stop("对方停止了共享屏幕"); });
-            unshare.ToolTip = "只停这一次。以后都不给看，点「更改权限」把看屏幕改成不允许";
+            unshare = Push("停止共享", "Small", delegate { Live live = session.Live; if (live != null) live.Halt("对方停止了共享屏幕"); });
+            unshare.ToolTip = "停下来，对方再要看会重新问你。完全不给看，点「更改权限」改成不允许";
             DockPanel.SetDock(unshare, Dock.Right);
             foreach (UIElement item in new UIElement[] { unshare, eye, seen }) watched.Children.Add(item);
             Border view = Card(watched, 14);
@@ -755,7 +755,7 @@ namespace FoxranAssist
             return OnScreen(() => Ask(delegate(Panel stack) {
                 FillAsk(stack, control ? "让对方操作你的电脑吗？" : "让对方实时看你的屏幕吗？", new[] { "对方说要做：", title }, new[] { "影响：", control ? "等于把整台电脑交给对方：看得到屏幕，能用你的鼠标键盘做任何事" : "对方能一直看到你的屏幕，不能操作。画面会传到协助人的服务器，协助人和 TA 的程序都能看" });
                 // 存不存是那边的事，这个程序管不到，不能替对方保证
-                if (!control) stack.Children.Add(Say("Foxran 的设计是只看不存，但画面到了对方那边，有没有存下来，这个程序核实不了", 13, Amber, false, 10));
+                if (!control) stack.Children.Add(Say("画面到了对方那边会不会被存下来，这个程序管不到", 13, Amber, false, 10));
                 stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者" + (control ? "点屏幕上方的「停止」" : "把鼠标移到屏幕上方的小条上点「停止」") + "，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
             }, "拒绝", "同意", AskSeconds, stop, control ? null : new[] { Permits.Picture }, "这次协助里，看屏幕都不用再问我"));
         }

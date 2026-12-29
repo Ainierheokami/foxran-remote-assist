@@ -57,7 +57,10 @@ namespace FoxranAssist
             switch (verb)
             {
                 case "find": Must(name); break;
-                case "gone": if (Find(name, 0.2) != null) throw new Exception("不该有「" + name + "」"); break;
+                case "gone":  // 收起来的控件系统也报，只是说看不见
+                    AutomationElement still = Find(name, 0.2);
+                    if (still != null && !still.Current.IsOffscreen) throw new Exception("不该有「" + name + "」");
+                    break;
                 case "click":
                     AutomationElement button = Must(name);
                     for (int i = 0; i < 30 && !button.Current.IsEnabled; i++) Thread.Sleep(100);
