@@ -427,6 +427,21 @@ namespace FoxranAssist
             foreach (var item in demo) session.Ops.Add(new Op { Title = item[0], Status = item[1], Finished = true, Reason = "", Impact = "", Kind = "run", Changed = item[1] == "你已同意" });
             window.ShowWork();
             Snap(window, folder, "3-idle");
+            Check(Words(Shown(window)).Contains("对方没在看你的屏幕") && !Shows(window, "停止共享"), "没在看就写没在看");
+            foreach (string how in new[] { "look", "control", "offline" })
+            {
+                var live = new Live(new Uri("http://127.0.0.1:1"), new byte[32], "", "x", new Permits(), null) { State = how == "offline" ? "offline" : "on", Control = how == "control" };
+                session.Live = live;
+                window.ShowWork();
+                Snap(window, folder, "3-seen-" + how);
+                if (how == "offline") { Check(!Shows(window, "停止共享"), "一次都没同意过的，断着不算在看"); continue; }
+                Check(Words(Shown(window)).Contains("对方正在看你的屏幕") && Words(Shown(window)).Contains("也能操作") == live.Control && Shows(window, "停止共享"), "正在看要写出来，旁边能停 " + how);
+                Inside(Shown(window)).OfType<System.Windows.Controls.Button>().First(one => (one.Content as string) == "停止共享").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Check(live.State == "over" && live.Ending.Contains("停止了共享"), "点停止共享就停");
+                window.ShowWork();
+                Check(Words(Shown(window)).Contains("对方没在看你的屏幕"), "停了就写没在看");
+            }
+            session.Live = null;
             session.StopAsking(Permits.Folder);
             session.SetPermits(new Dictionary<string, string> { { Permits.Run, Permits.Ask } });
             Check(session.Permits[Permits.Folder] == Permits.Always && session.Permits[Permits.Run] == Permits.Ask, "改权限");
@@ -486,7 +501,9 @@ namespace FoxranAssist
                 {
                     Task<bool> one = window.AllowLive("帮你把打印机设成默认", control, stop.Token);
                     Snap(window, folder, control ? "7-live-control" : "7-live-look");
-                    Check(Words(Shown(window)).Contains("不用再问我") != control, "键盘鼠标没有“以后都不用问”");
+                    string words = Words(Shown(window));
+                    Check(words.Contains("不用再问我") != control, "键盘鼠标没有“以后都不用问”");
+                    Check(control || (words.Contains("不能操作") && words.Contains("传到协助人的服务器") && words.Contains("核实不了")), "只看的说清楚画面去哪、谁能看、保证不了什么");
                     stop.Cancel();
                     Pump(300);
                     Check(one.IsCompleted && !one.Result, "实时操控结束时当拒绝");
@@ -542,6 +559,8 @@ namespace FoxranAssist
         {
             return string.Join("\n", Inside(root).Select(one => one is System.Windows.Controls.TextBlock ? new System.Windows.Documents.TextRange(((System.Windows.Controls.TextBlock)one).ContentStart, ((System.Windows.Controls.TextBlock)one).ContentEnd).Text : one is System.Windows.Controls.TextBox ? ((System.Windows.Controls.TextBox)one).Text : ""));
         }
+
+        static bool Shows(MainWindow window, string name) { return Inside(Shown(window)).OfType<System.Windows.Controls.Button>().Any(one => (one.Content as string) == name && one.Visibility == Visibility.Visible); }
 
         /// <summary>那个按钮整个都在窗口里，也没有被上面的滚动区裁掉。</summary>
         static bool Seen(MainWindow window, string name, int tall)

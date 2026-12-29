@@ -80,7 +80,7 @@
 - `request`，args `{want: ["run", "control"]}`：请对方放开几项权限。客户端弹窗让对方逐项选 ask / always / 不给；done 时 text 是 JSON 编码的新 allow。
 - `windows`，args `{}`：列出能看的屏幕和窗口。要 screenshot 权限。done 时 text 是 JSON：`{"screens": [{"id", "rect", "primary", "scale"}], "windows": [{"id", "title", "app", "rect", "minimized", "focused"}]}`。
 
-`live` 平时是 null；服务器要开实时操控时是 `{"id": "..."}`，客户端收到就去连下面的 WebSocket。客户端断开后，同一个 id 只自动重连 3 次。客户端还没连上时，服务器可能隔 2 秒以上再说一次同一个 id，按 id 去重。
+`live` 平时是 null；服务器要开实时操控时是 `{"id": "..."}`，客户端收到就去连下面的 WebSocket。客户端断开后，同一个 id 只自动重连 3 次。客户端还没连上时，服务器可能隔 2 秒以上再说一次同一个 id，按 id 去重。上一场还在收尾就收到新的 id，客户端记下来，收完马上连新的，不用服务器再说。
 
 不是 `v: 3` 的 look、join 回 400，请对方重新下载。
 
@@ -102,7 +102,7 @@
 {"t": "stop", "reason": "做完了"}
 ```
 
-- `start`：客户端按权限决定。画面要 screenshot，`control: true` 还要 control；是 ask 就弹一次窗，同意后这一场有效。
+- `start`：客户端按权限决定。画面要 screenshot，`control: true` 还要 control；是 ask 就弹一次窗，同意后这一场有效；连着拒绝几次以后先不弹，直接回 `refused`，`text` 里写还要等多少秒。`control: false` 是只看的一场，同样只按 screenshot 决定：never 直接回绝，ask 弹窗，always 不问。
 - `view` 换画面选择，随时可以。换成了客户端回 `ok: true` 和新范围的第一帧帧号 `n`，这个回复在那一帧之前发；没换成就保持原来的范围。
 - `windows` 重新列一遍屏幕和窗口，这一场里不再问对方。
 - `act` 一串动作，按顺序做。新的 act 排在后面；`cancel` 放弃没做的，并松开所有按着的键；被放弃的每个 act 都回 `ok: false`，服务器可以不等它。
@@ -138,7 +138,7 @@
 
 - `n` 从 1 递增，同一个 id 重连后接着数，不从头来；`rect` 是这一帧在桌面上的位置（物理像素，多屏可为负）；`cursor` 是鼠标在图里的位置，不在图里为 null。
 - 画面没变就不发图，只每秒发一个没有 JPEG 的头，`same: true`。连上、重连、换画面之后的第一帧一定带图。
-- 服务器收到一帧回一个 ack。没回的帧到 6 个就先不发，跳过中间的只发最新的，不攒延迟。
+- 服务器收到一帧回一个 ack。没回的帧到 6 个就先不发，跳过中间的只发最新的，不攒延迟。除此以外没有流量上限：`max` 1920、`quality` 80、15 帧时，画面一直大动每秒可能好几 MB，要省就降 `fps`、`max`、`quality`。
 
 ### 画面选择 view
 
@@ -181,6 +181,8 @@
 - `until_change` 到时间还没变算 `ok: false`，后面的不做。拿来比的是它前一步动作开始之前的画面，免得点完马上变了反而等不到。
 - `ack` 表示这一帧和之前的都收到了。
 - 画面允许、`control` 是 never 时，`control: true` 的 start 不整场拒绝，回 `ready` 且 `control: false`，只给看。
+- 画面进行中对方改了 screenshot：改成 never 马上停；从 always 改成 ask，只看的那种也停（多半没问过就开了），再开会弹窗；能操作的那种开始前问过，接着用。停的时候都回 `bye`。
+- 对方自己停掉只看的一场（`bye`）以后，服务器不要自动再开：screenshot 是 always 时客户端不会再问，等于没停。
 - 坐标要落在那一帧图里，出界回 `ok: false`。
 - 画面是 window 时，要打字、按键但最前面的不是那个程序，回 `ok: false`，提示先点一下；点击时窗口被挡住会先提到前面。
 - `dx` 正数往右。取消、暂停、出错都会松开 down 按住的；act 正常做完不松，down 可以跨 act。

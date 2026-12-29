@@ -1,4 +1,5 @@
 // 屏幕顶上的状态条：实时操控的时候一直在，说清楚对方正在做什么，随时能暂停、停止。
+// 对方只是看的时候一直收成小条，鼠标移上去才展开：画面可能一天里开开关关很多次。
 // 除了狐狸图标（拖动用）和按钮，别的地方都点得穿，不挡对方用电脑。
 using System;
 using System.Windows;
@@ -47,7 +48,7 @@ namespace FoxranAssist
         readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
         IntPtr handle;
         string shown = "";
-        bool asking, hidden, open, leaving, solid;
+        bool asking, hidden, open, leaving, solid, gone;
         int stayUntil, outsideAt;
         Spot? grabbed;
         Win.Edges grabbedAt;
@@ -96,7 +97,7 @@ namespace FoxranAssist
             timer.Tick += delegate { Look(); };
             live.Changed += OnChanged;
             live.Dodge = at => Dispatcher.BeginInvoke(new Action(delegate { StepAside(at); }));
-            Closed += delegate { timer.Stop(); live.Changed -= OnChanged; Own.Place(new Box(), true); };
+            Closed += delegate { gone = true; timer.Stop(); live.Changed -= OnChanged; Own.Place(new Box(), true); };
             stayUntil = Environment.TickCount + StayMs;
             Refresh();
         }
@@ -130,8 +131,8 @@ namespace FoxranAssist
             if (leaving) return;
             string text, hint, why = Live.Why;
             Brush color = Good;
-            if (Live.State == "over") { text = "操作结束了"; hint = Live.Ending; color = Quiet; }
-            else if (asking) { text = "等你同意"; hint = "看一下弹出来的窗口"; color = Wait; }
+            if (Live.State == "over") { text = Live.Control ? "操作结束了" : "对方不再看屏幕"; hint = Live.Ending; color = Quiet; }
+            else if (asking && Live.Control) { text = "等你同意"; hint = "看一下弹出来的窗口"; color = Wait; }
             else if (Live.State == "offline") { text = "网络断了，正在重连"; hint = "对方现在动不了你的电脑"; color = Bad; }
             else if (why == "secure") { text = "先处理系统弹出的窗口"; hint = "对方看不到也点不了，处理完自动继续"; color = Wait; }
             else if (why == "button") { text = "已暂停"; hint = Live.Control ? "点「继续」，对方才能接着操作" : "对方还能看到画面，要断开就点「停止」"; color = Wait; }
@@ -154,6 +155,7 @@ namespace FoxranAssist
 
         bool NeedOpen(bool hover)
         {
+            if (!Live.Control) return hover || Live.Why == "button";
             return hover || asking || Live.State == "over" || Live.State == "offline" || Live.Why.Length > 0 || stayUntil - Environment.TickCount > 0;
         }
 
@@ -261,9 +263,10 @@ namespace FoxranAssist
             var wait = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
             wait.Tick += delegate {
                 wait.Stop();
+                if (gone) return;  // 下一场来了，已经先收走了
                 if (!Moves) { Close(); return; }
                 var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(250));
-                fade.Completed += delegate { Close(); };
+                fade.Completed += delegate { if (!gone) Close(); };
                 BeginAnimation(OpacityProperty, fade);
             };
             wait.Start();

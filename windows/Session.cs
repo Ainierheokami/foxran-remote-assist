@@ -70,7 +70,7 @@ namespace FoxranAssist
         CancellationTokenSource polling;
         byte[] key, link;  // 配对码算出来的，和这次连接的
         SealedBox up, down;
-        string sid = "", keyOf = "";
+        string sid = "", keyOf = "", nextLive = "";  // nextLive：上一场还在收尾，收完就开这场
         long calls;
         int ended;
 
@@ -111,7 +111,7 @@ namespace FoxranAssist
                 if (ended != 0) bag.Dispose();
             }
             Live now = Live;
-            if (now != null) now.PermitsChanged();
+            if (now != null) now.PermitsChanged(before[Permits.Picture] == Permits.Always && Permits[Permits.Picture] == Permits.Ask);
             CancellationTokenSource waiting = polling;
             if (waiting != null) try { waiting.Cancel(); } catch (ObjectDisposedException) { }
             Changed();
@@ -277,18 +277,26 @@ namespace FoxranAssist
             }
         }
 
-        /// <summary>服务器说要开实时操控，就去连；停过的那一场不再连。</summary>
+        /// <summary>服务器说要开实时操控，就去连；停过的那一场不再连。旧的没收完就先记着，收完马上开新的，两场不会叠在一起。</summary>
         void FollowLive(Dictionary<string, object> wanted)
         {
             string id = wanted == null ? "" : Convert.ToString(Pick.Any(wanted, "id"));
-            Live now = Live;
-            if (now != null)
+            if (id.Length == 0) return;  // 连着的时候服务器不再提它，空的不代表结束
+            Live now;
+            lock (livesOver)
             {
-                // 连着的时候服务器不再提它，空的不代表结束；换了一场才收掉旧的
-                if (id.Length > 0 && id != now.Id) now.Stop("对方重新开了一场");
-                return;
+                if (livesOver.Contains(id)) return;
+                now = Live;
+                if (now == null) { OpenLive(id); return; }
+                nextLive = id;
             }
-            if (id.Length == 0 || livesOver.Contains(id)) return;
+            now.Stop("对方重新开了一场");
+        }
+
+        /// <summary>拿着 livesOver 的锁来叫。</summary>
+        void OpenLive(string id)
+        {
+            if (ended != 0) return;
             livesOver.Add(id);
             var op = new Op { Id = "", Kind = "live", Title = "实时操作", Reason = "", Impact = "" };
             var live = new Live(Server, link, sid, id, Permits, AskLive);
@@ -310,7 +318,13 @@ namespace FoxranAssist
                 op.Finished = true;
                 op.Status = live.Began ? "已结束" : "没有开始";
                 op.Output = live.Ending;
-                Live = null;
+                lock (livesOver)
+                {
+                    Live = null;
+                    string next = nextLive;
+                    nextLive = "";
+                    if (next.Length > 0) OpenLive(next);
+                }
                 Changed();
             });
         }
@@ -505,7 +519,8 @@ namespace FoxranAssist
 
         async Task<bool> AskLive(string title, bool control, CancellationToken cancel)
         {
-            if (cooling.Left("live", clock.ElapsedMilliseconds) > 0) return false;
+            int left = cooling.Left("live", clock.ElapsedMilliseconds);
+            if (left > 0) throw new Wrong("对方连着拒绝了几次，" + left + " 秒以后才能再问。先在聊天里说清楚");
             bool yes = await consent.AllowLive(title, control, cancel).ConfigureAwait(false);
             if (!cancel.IsCancellationRequested) cooling.Answer("live", yes, clock.ElapsedMilliseconds);
             return yes;

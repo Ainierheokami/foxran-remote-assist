@@ -409,14 +409,17 @@ namespace FoxranAssist
                 {
                     Show("asking");
                     bool yes = false;
+                    string why = "对方没有同意，或者 60 秒内没有选择";
                     try { yes = await agree(Title, control, stop.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) { }
-                    if (!yes) { Refuse("对方没有同意，或者 60 秒内没有选择"); return; }
+                    catch (Wrong cooled) { why = cooled.Message; }  // 刚连着拒绝过，没有再问
+                    if (!yes) { Refuse(why); return; }
                 }
                 lock (allowing)
                 {
                     // 问的这会儿也可能刚好改了权限
-                    if (permits[Permits.Picture] != Permits.Never) agreed = true;
+                    string picture = permits[Permits.Picture];
+                    if (picture != Permits.Never && (verdict != Permits.Always || picture == Permits.Always)) agreed = true;
                     control &= permits[Permits.Control] != Permits.Never;
                     agreedControl |= control;
                 }
@@ -451,16 +454,24 @@ namespace FoxranAssist
 
         void Refuse(string text)
         {
+            if (over != 0) return;
             Say("refused", "text", text);
             End(text, false);
         }
 
-        /// <summary>对方改了权限。收回去的马上生效；新放开的等下一场。</summary>
-        public void PermitsChanged()
+        /// <summary>对方改了权限。收回去的马上生效；新放开的等下一场。askAgain：看屏幕从直接允许改成了每次问我。</summary>
+        public void PermitsChanged(bool askAgain)
         {
-            if (!agreed) return;
-            if (permits[Permits.Picture] == Permits.Never) { Stop("对方收回了看屏幕的权限"); return; }
-            if (permits[Permits.Control] != Permits.Never) return;
+            bool blind = permits[Permits.Picture] == Permits.Never, mayControl = permits[Permits.Control] != Permits.Never;
+            if (!agreed)
+            {
+                if (blind && State == "asking") Refuse("对方没有开放看屏幕");  // 弹窗也跟着收走
+                return;
+            }
+            if (blind) { Stop("对方收回了看屏幕的权限"); return; }
+            // 只看的这一场多半没问过就开了：停掉，对方再要就会弹窗。能操作的那种开始前一定问过，接着用
+            if (askAgain && !(agreedControl && mayControl)) { Stop("对方把看屏幕改成了每次都要问"); return; }
+            if (mayControl) return;
             lock (allowing)
             {
                 agreedControl = false;  // 以后改回“每次问我”，也要重新问

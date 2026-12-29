@@ -58,6 +58,7 @@ class Assist:
         self.up, self.down, self.sent = b"", b"", 0
         self.live, self.ws, self.said, self.start = None, None, [], None
         self.frames, self.acking, self.seq, self.links, self.last = [], True, 0, 0, None
+        self.told = -9
 
     # ---- 普通接口 ----
 
@@ -70,7 +71,7 @@ class Assist:
 
     def begin(self, **start):
         self.live, self.start = f"live{time.time_ns()}", {"title": "帮你把打印机设成默认", "control": True, "view": {"mode": "screen"}, **start}
-        self.said, self.frames, self.links = [], [], 0
+        self.said, self.frames, self.links, self.told = [], [], 0, -9
         self.bell.set()
 
     # ---- 实时操控 ----
@@ -166,9 +167,11 @@ def routes():
             op = next((one for one in assist.ops if one["id"] not in data["have"]), None)
             if assist.state == "over":
                 return answer(over=assist.end)
-            new = assist.live is not None and assist.ws is None and assist.links == 0
+            new = assist.live is not None and assist.links == 0 and time.monotonic() - assist.told > 2  # 没连上来，隔 2 秒以上再说一次
             if op or new or time.monotonic() > until:
-                return answer(op=op, live={"id": assist.live} if assist.live else None, seconds_left=3500)
+                if new:
+                    assist.told = time.monotonic()
+                return answer(op=op, live={"id": assist.live} if new else None, seconds_left=3500)
             try:
                 await asyncio.wait_for(assist.bell.wait(), min(2, max(0.1, until - time.monotonic())))
             except TimeoutError:
@@ -524,11 +527,114 @@ async def closed(assist, work):
     check((await assist.ask("query", name="system"))["state"] == "done", "只读查询一直可以")
     assist.begin(control=True)
     check("看屏幕" in (await assist.heard("refused"))["text"], "不许看屏幕，实时操控直接回绝")
+    assist.begin(control=False)
+    check("看屏幕" in (await assist.heard("refused"))["text"], "不许看屏幕，只看的也直接回绝")
 
 
 # ---- 二、真的窗口，开在看不见的桌面上 ----
 
 PLANTED = "version dwmapi dxgi d3d11 dcomp shcore uxtheme cryptsp cryptbase profapi wtsapi32 winmm gdiplus propsys secur32 sspicli dwrite d3d9 windowscodecs uiautomationcore iphlpapi dnsapi winhttp rasapi32 userenv dpapi rsaenh bcrypt ntmarta oleacc msctfui textshaping vcruntime140_clr0400 ucrtbase_clr0400 msvcp140_clr0400 wldp amsi powrprof umpdc netapi32 schannel ncrypt".split()
+
+
+async def watching(ui, assist):
+    """只看的场次：按权限决定给不给，反复开关不打扰人，和要操作的那种接得上。看不见的桌面上画面不一定抓得到，这里不看图。"""
+
+    async def change(*picks):
+        await ui.do("click 更改权限")
+        for one in picks:
+            await ui.do("pick " + one)
+        await ui.do("click 确定")
+
+    def watch():
+        assist.begin(control=False, title="看一下画面", view={"mode": "screen", "fps": 15, "max": 1920, "quality": 80})
+
+    ask, bar = "让对方实时看你的屏幕吗？", "Foxran 远程协助状态条"
+    await ui.do("find 对方没在看你的屏幕")
+    await ui.do("gone 停止共享")
+    watch()
+    await ui.do("find " + ask)
+    await ui.do("find 对方没在看你的屏幕")
+    await ui.do("click 同意")
+    check((await assist.heard("ready"))["control"] is False, "每次问我：弹窗同意了才开始，只给看")
+    await ui.do("find 对方正在看你的屏幕")
+    await ui.do("find 对方正在看屏幕")
+    await ui.do("gone 停止")  # 状态条展开了才有这个按钮
+    await ui.do("big x")
+    await change("修改文件：每次问我")
+    await asyncio.sleep(0.7)
+    check(not any(one["t"] == "bye" for one in assist.said), "改别的权限，同意过的这一场不停")
+    await ui.do("click 停止共享")
+    check("停止了共享" in (await assist.heard("bye", 5))["text"], "主窗口里点停止共享")
+    await ui.do("find 对方没在看你的屏幕")
+    await asyncio.sleep(2.5)
+    await ui.do("gone " + bar)
+
+    await change("看屏幕：直接允许")
+    watch()
+    await assist.heard("ready")
+    await ui.do("gone " + ask)
+    await ui.do("find " + bar)
+    await change("看屏幕：每次问我")
+    check("每次都要问" in (await assist.heard("bye", 5))["text"], "直接允许改成每次问我：没问过就开的这一场停掉")
+    watch()
+    await ui.do("find " + ask)
+    await ui.do("click 同意")
+    await assist.heard("ready")
+    await change("看屏幕：不允许")
+    check("收回" in (await assist.heard("bye", 5))["text"], "正在看的时候改成不允许，马上停")
+    watch()
+    await assist.heard("refused")
+    await ui.do("gone " + ask)
+
+    await change("看屏幕：每次问我")
+    watch()
+    await ui.do("find " + ask)
+    await change("看屏幕：不允许")
+    await assist.heard("refused", 5)
+    await asyncio.sleep(1)
+    await ui.do("gone " + ask)
+    await change("看屏幕：每次问我")
+    for _ in range(2):
+        watch()
+        await ui.do("find " + ask)
+        await ui.do("click 拒绝")
+        await assist.heard("refused", 5)
+    watch()
+    check("秒以后才能再问" in (await assist.heard("refused"))["text"], "只看的也一样，连着拒绝两次就先不弹")
+    await ui.do("gone " + ask)
+
+    # 只看换成操作、操作换回只看，中间不等
+    await change("看屏幕：直接允许", "键盘鼠标：每次问我")
+    watch()
+    await assist.heard("ready")
+    await ui.do("find 对方正在看你的屏幕")
+    await assist.send("stop", reason="换成操作")
+    start = time.monotonic()
+    assist.begin()
+    while assist.links == 0 and time.monotonic() - start < 10:
+        await asyncio.sleep(0.01)
+    spent = time.monotonic() - start
+    check(spent < 1.8, f"上一场刚停就开下一场，不用等服务器再说一遍：{spent:.2f} 秒")
+    await ui.do("find 让对方操作你的电脑吗？")
+    await ui.do("find 对方没在看你的屏幕")
+    await ui.do("click 同意")
+    check((await assist.heard("ready"))["control"] is True, "接着开的这场能操作")
+    await ui.do("find 对方正在看你的屏幕，也能操作")
+    await ui.do("find 对方正在操作")
+    await ui.do("small x")
+    await assist.send("stop", reason="换成只看")
+    watch()
+    check((await assist.heard("ready"))["control"] is False, "换回只看，不问")
+    await ui.do("find 对方正在看你的屏幕")
+    await asyncio.sleep(2.5)
+    await ui.do("find 对方正在看屏幕")
+    await ui.do("gone 对方正在操作")
+    await ui.do("big x")
+    await assist.send("stop", reason="不看了")
+    await ui.do("find 对方没在看你的屏幕")
+    await asyncio.sleep(2.5)
+    await ui.do("gone " + bar)
+    await change("看屏幕：每次问我", "键盘鼠标：不允许")
 
 
 async def window(out, work):
@@ -591,6 +697,7 @@ async def window(out, work):
         check((await job)["text"] == "hi" and (await later("第二件"))["state"] == "done", "勾了不再问，第二条命令直接跑")
         await asyncio.sleep(0.7)
         check(assist.allow["run"] == "always", "勾了以后服务器也知道")
+        await watching(ui, assist)
         await ui.do("click 更改权限")
         await ui.do("picked 运行命令：直接允许")
         await ui.do("pick 运行命令：每次问我")
@@ -1001,7 +1108,7 @@ async def live(out, shots):
         await asyncio.sleep(4)
         check(assist.links == 2 and assist.ws is None, "停掉的那一场不再重连")
 
-        # 第二场：在主窗口里收回权限；第三场：状态条上点停止
+        # 第二场：在主窗口里收回权限；第三场：只看，主窗口里点停止共享
         assist.begin()
         await ui.do("find 让对方操作你的电脑吗？")
         await ui.do("gone 这次协助里，看屏幕都不用再问我")
@@ -1040,8 +1147,10 @@ async def live(out, shots):
         assist.begin()
         got = await assist.heard("ready")
         check(got["control"] is False, "看屏幕直接允许、键鼠不允许：不问，只给看")
-        await ui.do("click 停止")
-        check((await assist.heard("bye", 5))["text"] != "", "状态条上点停止")
+        await ui.do("find 对方正在看你的屏幕")
+        await ui.do("gone 停止")  # 只看时状态条收着，鼠标移上去才有按钮
+        await ui.do("click 停止共享")
+        check((await assist.heard("bye", 5))["text"] != "", "主窗口里点停止共享")
         await asyncio.sleep(3)
 
         # 一连上就锁着屏

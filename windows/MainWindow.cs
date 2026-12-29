@@ -34,12 +34,13 @@ namespace FoxranAssist
         Session session;
         Offer offer;
         Uri server;
-        TextBlock left, status, doing;
-        Ellipse dot;
+        TextBlock left, status, doing, seen;
+        Ellipse dot, eye;
+        Button unshare;
         UIElement spinner;
         StackPanel log;
-        Island island;
-        bool closing;
+        Island island, leaving;  // leaving：上一场的，正在淡出去
+        bool closing, tucked;    // tucked：这个窗口是我们收到任务栏去的
         readonly SemaphoreSlim asking = new SemaphoreSlim(1, 1);  // 弹窗一次只放一个，后来的排队
 
         public MainWindow(Uri server, string code = "")
@@ -470,9 +471,25 @@ namespace FoxranAssist
             now.Children.Add(ring);
             now.Children.Add(words);
             Border card = Card(now);
-            card.Margin = new Thickness(0, 14, 0, 20);
+            card.Margin = new Thickness(0, 14, 0, 10);
             DockPanel.SetDock(card, Dock.Top);
             body.Children.Add(card);
+
+            // 有没有在看，一直写着；在看就能从这里停
+            var watched = new DockPanel { MinHeight = 34 };
+            eye = new Ellipse { Width = 9, Height = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            seen = Say("", 13);
+            seen.VerticalAlignment = VerticalAlignment.Center;
+            AutomationProperties.SetLiveSetting(seen, AutomationLiveSetting.Polite);
+            unshare = Push("停止共享", "Small", delegate { Live live = session.Live; if (live != null) live.Stop("对方停止了共享屏幕"); });
+            unshare.ToolTip = "只停这一次。以后都不给看，点「更改权限」把看屏幕改成不允许";
+            DockPanel.SetDock(unshare, Dock.Right);
+            foreach (UIElement item in new UIElement[] { unshare, eye, seen }) watched.Children.Add(item);
+            Border view = Card(watched, 14);
+            view.Padding = new Thickness(14, 7, 8, 7);
+            view.Margin = new Thickness(0, 0, 0, 18);
+            DockPanel.SetDock(view, Dock.Top);
+            body.Children.Add(view);
 
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             Button rule = Push("更改权限", "Link", ChangeRule);
@@ -504,6 +521,12 @@ namespace FoxranAssist
             Op current = ops.LastOrDefault(op => !op.Finished);
             doing.Text = current == null ? "等待对方操作" : "正在" + current.Title;
             spinner.Visibility = current == null ? Visibility.Collapsed : Visibility.Visible;
+            Live live = session.Live;
+            string state = live == null ? "" : live.State;
+            bool on = state == "on", broken = state == "offline" && live.Began;  // 断了会自己接着看，不再问，所以也要能停
+            seen.Text = on ? (live.Control ? "对方正在看你的屏幕，也能操作" : "对方正在看你的屏幕") : broken ? "画面断了，正在重连" : "对方没在看你的屏幕";
+            eye.Fill = on || broken ? Amber : Line;
+            unshare.Visibility = on || broken ? Visibility.Visible : Visibility.Collapsed;
             log.Children.Clear();
             if (ops.Length == 0)
             {
@@ -730,8 +753,10 @@ namespace FoxranAssist
         public Task<bool> AllowLive(string title, bool control, CancellationToken stop)
         {
             return OnScreen(() => Ask(delegate(Panel stack) {
-                FillAsk(stack, control ? "让对方操作你的电脑吗？" : "让对方实时看你的屏幕吗？", new[] { "对方说要做：", title }, new[] { "影响：", control ? "等于把整台电脑交给对方：看得到屏幕，能用你的鼠标键盘做任何事" : "对方能一直看到你的屏幕，不能操作" });
-                stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者点屏幕上方的「停止」，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
+                FillAsk(stack, control ? "让对方操作你的电脑吗？" : "让对方实时看你的屏幕吗？", new[] { "对方说要做：", title }, new[] { "影响：", control ? "等于把整台电脑交给对方：看得到屏幕，能用你的鼠标键盘做任何事" : "对方能一直看到你的屏幕，不能操作。画面会传到协助人的服务器，协助人和 TA 的程序都能看" });
+                // 存不存是那边的事，这个程序管不到，不能替对方保证
+                if (!control) stack.Children.Add(Say("Foxran 的设计是只看不存，但画面到了对方那边，有没有存下来，这个程序核实不了", 13, Amber, false, 10));
+                stack.Children.Add(Say((control ? "你一动鼠标或键盘，对方就停手。" : "") + "按 Ctrl+Alt+F12，或者" + (control ? "点屏幕上方的「停止」" : "把鼠标移到屏幕上方的小条上点「停止」") + "，马上结束。有不想给看的窗口，先关掉", 13, Of("#3F3F46"), false, 12));
             }, "拒绝", "同意", AskSeconds, stop, control ? null : new[] { Permits.Picture }, "这次协助里，看屏幕都不用再问我"));
         }
 
@@ -750,21 +775,28 @@ namespace FoxranAssist
             });
         }
 
-        /// <summary>开始实时操控：上面出现状态条，这个窗口收到任务栏去，不挡着。</summary>
+        /// <summary>开始实时操控：上面出现状态条，这个窗口收到任务栏去，不挡着。只是看的，窗口不动。</summary>
         void Follow(Live live)
         {
             Action look = delegate {
                 if (live.State == "over")
                 {
                     if (island == null || island.Live != live) return;
-                    island.Leave();
+                    Island old = leaving = island;
+                    old.Closed += delegate { if (leaving == old) leaving = null; };
+                    old.Leave();
                     island = null;
-                    if (IsVisible && WindowState == WindowState.Minimized) Win.ShowWindow(new WindowInteropHelper(this).Handle, 4);  // 露出来，但不抢对方正在用的窗口
+                    bool back = tucked;
+                    tucked = false;
+                    if (back && IsVisible && WindowState == WindowState.Minimized) Win.ShowWindow(new WindowInteropHelper(this).Handle, 4);  // 露出来，但不抢对方正在用的窗口
                 }
                 else if (live.State == "on" && island == null)
                 {
+                    if (leaving != null) leaving.Close();  // 两场挨得近，不叠两个状态条
                     island = new Island(live);
                     island.Show();
+                    if (!live.Control || WindowState == WindowState.Minimized) return;
+                    tucked = true;
                     WindowState = WindowState.Minimized;
                 }
             };

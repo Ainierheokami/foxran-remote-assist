@@ -83,6 +83,7 @@ namespace FoxranAssist
                     return (int)rect.X + " " + (int)rect.Y + " " + (int)rect.Width + " " + (int)rect.Height;
                 case "min": ((WindowPattern)Must("Foxran 远程协助").GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Minimized); break;
                 case "small": if (((WindowPattern)Must("Foxran 远程协助").GetCurrentPattern(WindowPattern.Pattern)).Current.WindowVisualState != WindowVisualState.Minimized) throw new Exception("主窗口不该自己出来"); break;
+                case "big": if (((WindowPattern)Must("Foxran 远程协助").GetCurrentPattern(WindowPattern.Pattern)).Current.WindowVisualState != WindowVisualState.Normal) throw new Exception("主窗口不该收起来"); break;
                 case "popup":  // 右下角、置顶、整个在屏幕里
                     Thread.Sleep(400);
                     AutomationElement popup = Must("Foxran 远程协助：等你选择");
@@ -362,7 +363,7 @@ namespace FoxranAssist
 
             Island.Visible_ = true;
             var looks = new[] {
-                new[] { "thin", "on", "", "正在找打印机设置", "1" }, new[] { "open", "on", "", "正在找打印机设置", "1" }, new[] { "look", "on", "", "", "" }, new[] { "user", "on", "user", "正在找打印机设置", "1" },
+                new[] { "thin", "on", "", "正在找打印机设置", "1" }, new[] { "open", "on", "", "正在找打印机设置", "1" }, new[] { "look", "on", "", "", "" }, new[] { "look-over", "over", "", "", "" }, new[] { "user", "on", "user", "正在找打印机设置", "1" },
                 new[] { "paused", "on", "button", "正在找打印机设置", "1" }, new[] { "secure", "on", "secure", "", "1" }, new[] { "asking", "on", "", "", "1" }, new[] { "offline", "offline", "", "", "1" }, new[] { "over", "over", "", "", "1" },
                 new[] { "long", "on", "", "正在打开控制面板里的设备和打印机，找到那台一直显示脱机的打印机再试一次打印测试页", "1" }
             };
@@ -376,6 +377,7 @@ namespace FoxranAssist
                 Own.Place(new Box(), true);  // 照相时别把自己涂掉
                 BitmapSource shot = Shot(top);
                 Check(Different(empty, shot) > 2000, "照到了 " + look[0]);
+                if (look[4] == "") Check(((System.Windows.FrameworkElement)island.Content).ActualHeight < 40, "只是看的时候一直是小条");
                 Tests.Save(new TransformedBitmap(shot, new System.Windows.Media.ScaleTransform(2, 2)), Path.Combine(folder, "island-" + look[0] + ".png"));
                 island.Close();
                 Tests.Pump(150);
