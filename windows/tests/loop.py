@@ -8,6 +8,7 @@
 
 import asyncio
 import base64
+import ctypes
 import hashlib
 import io
 import json
@@ -1462,6 +1463,14 @@ async def listing(assist):
     return await assist.heard("windows")
 
 
+def same(one, two):
+    """是不是同一个文件。临时文件夹可能写成 RUNNER~1 这样的短名字，不能比字。"""
+    try:
+        return os.path.samefile(one, two)
+    except OSError:
+        return False
+
+
 async def renew(out, work):
     """更新：版本说明被换掉的、文件被换掉的路都跳过，换上新的重新打开，名字不变。真的更新包只有一份，这里用测试的钥匙签。"""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -1505,11 +1514,17 @@ async def renew(out, work):
         check([road for road, latest in asked if not latest] == ["swapped", "gone", "forged"], f"文件对不上的不用 {asked}")
         until = time.monotonic() + 15
         while time.monotonic() < until and not (fresh and not Path(str(program) + ".old").exists()):
-            fresh = [one for one in psutil.process_iter(["exe"]) if one.info["exe"] and Path(one.info["exe"]) == program]
+            fresh = [one for one in psutil.process_iter(["exe"]) if one.info["exe"] and same(one.info["exe"], program)]
             await asyncio.sleep(0.2)
-        check(program.read_bytes() == real and len(fresh) == 1, "换上了新的，自己重新打开")
+        check(program.read_bytes() == real, "换上了新的")
+        check(len(fresh) == 1, f"自己重新打开 {[one.info['exe'] for one in fresh]}")
         check(sorted(one.name for one in folder.iterdir()) == [program.name], "旧的删掉了，名字没变")
-        check(fresh and f"--server http://127.0.0.1:{PORT}" in " ".join(fresh[0].cmdline()), "服务器地址带过去了")
+        if fresh:
+            told = " ".join(fresh[0].cmdline())
+            if ctypes.windll.shell32.IsUserAnAdmin():  # 交给资源管理器开的，不带参数；地址从文件名里读
+                check("--server" not in told, f"管理员身份时交给资源管理器去开 {told}")
+            else:
+                check(f"--server http://127.0.0.1:{PORT}" in told, f"服务器地址带过去了 {told}")
     finally:
         for one in fresh:
             one.kill()
