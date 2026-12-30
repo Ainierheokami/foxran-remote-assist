@@ -39,7 +39,7 @@ namespace FoxranAssist
             Uri server = at >= 0 && at + 1 < args.Length ? Session.ParseServer(args[at + 1]) : null;
             Updates.Sweep(Assembly.GetExecutingAssembly().Location);
             var main = new MainWindow(server ?? Session.ServerFromFileName(Assembly.GetExecutingAssembly().Location), server != null && code >= 0 && code + 1 < args.Length ? args[code + 1] : "");
-            main.LookForNews();
+            app.Startup += delegate { main.LookForNews(); };  // 要等界面线程转起来：早了，查完会回到别的线程去改界面
             app.Run(main);
         }
     }

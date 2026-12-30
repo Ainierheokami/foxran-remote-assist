@@ -2,6 +2,7 @@
 
 先用 build.ps1 -Tests 编好，再 pip install --require-hashes -r windows/tests/requirements.txt
     python windows/tests/loop.py 编译输出目录             # 不碰桌面：窗口开在看不见的桌面上
+    python windows/tests/loop.py 编译输出目录 --renew     # 只跑检查更新和换新版
     python windows/tests/loop.py 编译输出目录 --desktop   # 真的截屏、动鼠标、敲键盘，只在没人用的机器上跑
 """
 
@@ -1523,6 +1524,13 @@ async def main(out, desktop):
     runner = web.AppRunner(routes())
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", PORT, shutdown_timeout=1).start()
+    if "--renew" in sys.argv:  # 只看更新那一段
+        try:
+            await renew(out, work)
+        finally:
+            await runner.cleanup()
+            shutil.rmtree(base, ignore_errors=True)
+        return len(bad)
     try:
         said = await plain(out, work, "run=ask,write_file=ask", edit)
         asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]

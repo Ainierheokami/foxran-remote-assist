@@ -648,7 +648,7 @@ namespace FoxranAssist
         public async void LookForNews()
         {
             try { Heard(await Updates.Check(CancellationToken.None)); }
-            catch (Wrong) { }
+            catch (Exception) { }  // 自己悄悄做的事，出什么错都不能把程序带倒
         }
 
         /// <summary>查到了：有新版就在标题旁边写出来。</summary>
