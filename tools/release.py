@@ -36,7 +36,8 @@ def main(program, publish):
     top = re.match(r"## ([\d.]+) · \d{4}-\d\d-\d\d\n(.*?)(?=\n## |\Z)", log, re.S)
     assert top and top.group(1) == version, "CHANGELOG.md 第一条不是这一版"
     # 文件属性里的版本号也要对，免得拿错文件
-    assert ("FileVersion\0" + version + ".0.0").encode("utf-16-le").replace(b"\0\0\0\0", b"\0\0") in exe.replace(b"\0\0\0\0", b"\0\0"), f"这个 exe 不是 {version}"
+    at = exe.find("FileVersion".encode("utf-16-le"))
+    assert at > 0 and f"{version}.0.0\0".encode("utf-16-le") in exe[at:at + 60], f"这个 exe 不是 {version}"
     # exe 里的公钥要和手上的私钥是一对
     modulus = run("openssl", "rsa", "-in", str(KEY), "-noout", "-modulus").decode().strip().split("=")[1]
     public = base64.b64encode(bytes.fromhex(modulus)).decode()
