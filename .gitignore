@@ -1,3 +1,4 @@
 *.exe
 shots/
 __pycache__/
+dist/

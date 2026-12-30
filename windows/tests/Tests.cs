@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
@@ -56,6 +57,7 @@ namespace FoxranAssist
             Wire();
             OneWindow();
             Guards();
+            News();
             try { Sealed(); } catch (Exception odd) { Check(false, "加密 " + odd.GetType().FullName + " " + odd.HResult.ToString("x") + " " + odd.StackTrace); }
             Shots(args[1]);
             Console.WriteLine(bad == 0 ? "OK" : bad + " 项没过");
@@ -82,6 +84,46 @@ namespace FoxranAssist
             string one = DeviceId.For(new Uri("https://a.example")), two = DeviceId.For(new Uri("https://b.example"));
             Check(one.Length == 64 && one == DeviceId.For(new Uri("https://A.example/")) && one != two, "电脑编号：同一台服务器不变，不同服务器不一样");
             Check(Shell.Quote("a\"b\\") == "\"a\\\"b\\\\\"", "引号");
+        }
+
+        /// <summary>版本说明的签名、更新日志、换文件。不连网。</summary>
+        static void News()
+        {
+            string real = Updates.Modulus;
+            using (var key = new RSACryptoServiceProvider(2048))
+            {
+                byte[] program = Encoding.UTF8.GetBytes("新的程序");
+                string sum;
+                using (SHA256 sha = SHA256.Create()) sum = BitConverter.ToString(sha.ComputeHash(program)).Replace("-", "").ToLower();
+                Func<string, string, string, string> made = (app, version, size) => Pick.Write(new Dictionary<string, object> { { "app", app }, { "version", version }, { "sha256", sum }, { "size", size }, { "log", "## 9.9 · 2030-01-01\n- 好用" } });
+                Func<string, string> signed = body => Pick.Write(new Dictionary<string, object> { { "body", body }, { "sign", Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes(body), "SHA256")) } });
+                string size9 = program.Length.ToString(), good = signed(made("FoxranAssist", "9.9", size9));
+                Check(Fails(() => Updates.Read(good)).Contains("签名不对"), "别人的钥匙签的不认");
+                Updates.Modulus = Convert.ToBase64String(key.ExportParameters(false).Modulus);
+                Release release = Updates.Read(good);
+                Check(release.Newer && release.Version == "9.9" && release.Size == program.Length && release.Log.Contains("好用"), "签过名的版本说明");
+                Check(Fails(() => Updates.Read(good.Replace("9.9", "9.8"))).Contains("签名不对"), "改过的不认");
+                foreach (string wrong in new[] { "", "<html>", "{}", "[1]", "{\"body\":\"a\",\"sign\":\"?\"}", "{\"body\":1}", signed(made("别的程序", "9.9", size9)), signed(made("FoxranAssist", "新", size9)), signed(made("FoxranAssist", "9.9", "0")), signed(made("FoxranAssist", "9.9", "99999999")) })
+                    Check(Fails(() => Updates.Read(wrong)).Length > 0, "不对的版本说明 " + wrong);
+                Check(!Updates.Read(signed(made("FoxranAssist", "3.2", size9))).Newer && Updates.Compare("3.10", "3.9") > 0, "旧版本不算新的，版本号按数字比");
+
+                string spot = Path.Combine(Path.GetTempPath(), "assist" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(spot);
+                string at = Path.Combine(spot, "Foxran-Assist@help.example.com.exe");
+                File.WriteAllText(at, "旧的程序");
+                Check(Fails(() => Updates.Replace(at, Encoding.UTF8.GetBytes("别的程序"), release)).Contains("对不上") && File.ReadAllText(at) == "旧的程序", "校验值不对就不换");
+                using (File.Open(at, FileMode.Open, FileAccess.Read, FileShare.None)) Check(Fails(() => Updates.Replace(at, program, release)).Contains("换不了"), "挪不开就说出来");
+                Check(File.ReadAllText(at) == "旧的程序" && Directory.GetFiles(spot).Length == 1, "没换成的原样留着，不留多余的文件");
+                Updates.Replace(at, program, release);
+                Check(File.ReadAllText(at) == "新的程序" && File.ReadAllText(at + ".old") == "旧的程序" && Directory.GetFiles(spot).Length == 2, "换上新的，名字不变");
+                Updates.Sweep(at);
+                Check(!File.Exists(at + ".old") && File.Exists(at), "旧的扫掉");
+                Directory.Delete(spot, true);
+            }
+            Updates.Modulus = real;
+            List<Changes> log = Updates.Parse(Updates.OwnLog());
+            Check(log.Count > 3 && log[0].Version == Session.Version && log.All(one => one.Date.Length == 10 && one.Lines.Count > 0), "更新日志第一条就是这一版");
+            Check(typeof(Updates).Assembly.GetName().Version.ToString(2) == Session.Version, "两处版本号一样");
         }
 
         static Dictionary<string, object> J(string text) { return Pick.Parse(text.Replace('\'', '"')); }
@@ -492,6 +534,24 @@ namespace FoxranAssist
             Snap(new MainWindow(null), folder, "1-code-no-server");
             window.ShowCode("配对码不对或已过期，请重新索取");
             Snap(window, folder, "1-code-error");
+            window.ShowCode("");
+            Check(!Words(Shown(window)).Contains("有新版"), "没查过不说有新版");
+            window.ShowAbout();
+            Snap(window, folder, "7-about");
+            Check(Shows(window, "检查更新") && Words(Shown(window)).Contains("还没查到"), "没查过");
+            window.Uncover();
+            window.Heard(new Release { Version = Session.Version, Log = "" });
+            window.ShowAbout();
+            Snap(window, folder, "7-about-latest");
+            Check(Shows(window, "检查更新") && Words(Shown(window)).Contains("已经是最新版"), "已经是最新");
+            window.Uncover();
+            window.Heard(new Release { Version = "9.9", Log = "## 9.9 · 2030-01-01\n更好用了。\n- 画面更快\n" + Updates.OwnLog() });
+            Snap(window, folder, "7-news");
+            window.ShowAbout();
+            Snap(window, folder, "7-about-news");
+            foreach (int tall in new[] { 460, 770 }) { Snap(window, folder, "7-about-" + tall, tall); foreach (string name in new[] { "关闭", "更新到 9.9", "发布页" }) Check(Seen(window, name, tall), "按钮看得见 " + name + " " + tall); }
+            Check(Words(Shown(window)).Contains("画面更快"), "先看得到新版改了什么");
+            window.Uncover();
             window.Preview(new Session(new Uri("https://microsoft.com.a-very-long-name-that-does-not-fit-on-one-line.support.example.com:8443"), window), new Offer { Operator = "微软官方技术支持中心客服", Minutes = 60 });
             window.ShowOffer("K7M29QXD");
             Snap(window, folder, "2-offer-long");
@@ -523,6 +583,10 @@ namespace FoxranAssist
             session.Ops.Add(new Op { Title = "查看系统服务", Reason = "", Impact = "", Kind = "query" });
             window.ShowWork();
             Snap(window, folder, "3-work");
+            window.ShowAbout();
+            Snap(window, folder, "7-about-busy");
+            Check(Words(Shown(window)).Contains("协助结束后再更新") && !Inside(Shown(window)).OfType<System.Windows.Controls.Button>().First(one => (one.Content as string) == "更新到 9.9").IsEnabled, "协助中不能更新");
+            window.Uncover();
             window.ChangeRule();
             Snap(window, folder, "3-rule");
             window.ShowWork();
@@ -663,7 +727,7 @@ namespace FoxranAssist
             var button = Inside(root).OfType<System.Windows.Controls.Button>().Last(one => (one.Content as string) == name);
             Rect at = button.TransformToAncestor(root).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
             for (DependencyObject up = button; up != null; up = VisualTreeHelper.GetParent(up)) if (up is System.Windows.Controls.ScrollViewer) return false;
-            return at.Height > 30 && at.Top >= 0 && at.Bottom <= tall && at.Right <= 420;
+            return at.Height > (name == "发布页" ? 12 : 30) && at.Top >= 0 && at.Bottom <= tall && at.Right <= 420;
         }
 
         /// <summary>有弹窗看弹窗，没有就看主窗口。</summary>

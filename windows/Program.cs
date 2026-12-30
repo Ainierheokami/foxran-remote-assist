@@ -8,8 +8,8 @@ using System.Windows;
 [assembly: AssemblyTitle("Foxran 远程协助")]
 [assembly: AssemblyProduct("Foxran 远程协助")]
 [assembly: AssemblyDescription("让别人在你同意后帮你检查电脑")]
-[assembly: AssemblyVersion("3.2.0.0")]
-[assembly: AssemblyFileVersion("3.2.0.0")]
+[assembly: AssemblyVersion("3.3.0.0")]
+[assembly: AssemblyFileVersion("3.3.0.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]  // 旁边放着同名的 DLL 也不会用
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
@@ -37,7 +37,10 @@ namespace FoxranAssist
             // 换成管理员身份重新打开时，由自己带上这两样。只省得再输一遍，到同意页就停
             int at = Array.IndexOf(args, "--server"), code = Array.IndexOf(args, "--code");
             Uri server = at >= 0 && at + 1 < args.Length ? Session.ParseServer(args[at + 1]) : null;
-            app.Run(new MainWindow(server ?? Session.ServerFromFileName(Assembly.GetExecutingAssembly().Location), server != null && code >= 0 && code + 1 < args.Length ? args[code + 1] : ""));
+            Updates.Sweep(Assembly.GetExecutingAssembly().Location);
+            var main = new MainWindow(server ?? Session.ServerFromFileName(Assembly.GetExecutingAssembly().Location), server != null && code >= 0 && code + 1 < args.Length ? args[code + 1] : "");
+            main.LookForNews();
+            app.Run(main);
         }
     }
 }

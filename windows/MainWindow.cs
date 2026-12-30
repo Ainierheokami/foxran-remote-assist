@@ -40,6 +40,9 @@ namespace FoxranAssist
         UIElement spinner;
         StackPanel log;
         Island island, leaving;  // leaving：上一场的，正在淡出去
+        Button edition;    // 标题旁边的版本号
+        Release news;      // 查到的最新一版
+        bool updating;
         bool closing, tucked;    // tucked：这个窗口是我们收到任务栏去的
         readonly SemaphoreSlim asking = new SemaphoreSlim(1, 1);  // 弹窗一次只放一个，后来的排队
 
@@ -133,6 +136,12 @@ namespace FoxranAssist
             name.Margin = new Thickness(10, 0, 0, 0);
             name.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(name);
+            edition = Push(Session.Version, "Link", ShowAbout);
+            edition.VerticalAlignment = VerticalAlignment.Center;
+            edition.Foreground = Gray;
+            edition.ToolTip = "看更新日志、检查更新";
+            AutomationProperties.SetName(edition, "版本 " + Session.Version);
+            row.Children.Add(edition);
             foreach (string shape in new[] { Cross, "M0,0 H10" })
             {
                 bool shut = shape == Cross;
@@ -633,6 +642,99 @@ namespace FoxranAssist
         /// <summary>翻到底了，或者本来就一眼看得全。</summary>
         static bool ReadThrough(TextBox box) { return box.ViewportHeight > 0 && (box.ExtentHeight <= box.ViewportHeight + 1 || box.VerticalOffset + box.ViewportHeight >= box.ExtentHeight - 2); }
 
+        // ---- 版本和更新 ----
+
+        /// <summary>打开程序时悄悄看一眼，连不上就算了，不打扰。</summary>
+        public async void LookForNews()
+        {
+            try { Heard(await Updates.Check(CancellationToken.None)); }
+            catch (Wrong) { }
+        }
+
+        /// <summary>查到了：有新版就在标题旁边写出来。</summary>
+        public void Heard(Release release)
+        {
+            news = release;
+            if (!release.Newer) return;
+            edition.Content = Session.Version + " · 有新版 " + release.Version;
+            edition.Foreground = Green;
+            AutomationProperties.SetName(edition, "有新版 " + release.Version);
+        }
+
+        public void ShowAbout()
+        {
+            if (cover.Visibility == Visibility.Visible) return;
+            var stack = new StackPanel();
+            stack.Children.Add(Say("Foxran 远程协助 " + Session.Version, 18, null, true));
+            TextBlock said = Say("", 13, Gray, false, 6);
+            AutomationProperties.SetLiveSetting(said, AutomationLiveSetting.Polite);
+            stack.Children.Add(said);
+            var logs = new StackPanel();
+            stack.Children.Add(logs);
+            Button act = null;
+            Action paint = delegate {
+                bool newer = news != null && news.Newer, busy = session != null && clock.IsEnabled;
+                said.Text = newer ? "有新版 " + news.Version + (busy ? "。协助结束后再更新" : "，更新后会重新打开程序") : news != null ? "已经是最新版" : "还没查到有没有新版";
+                said.Foreground = newer ? Green : Gray;
+                act.Content = newer ? "更新到 " + news.Version : "检查更新";
+                act.IsEnabled = !(newer && busy);
+                logs.Children.Clear();
+                foreach (Changes one in Updates.Parse(newer ? news.Log : Updates.OwnLog()))
+                {
+                    logs.Children.Add(Say(one.Version + (one.Date.Length > 0 ? "　" + one.Date : "") + (Updates.Compare(one.Version, Session.Version) > 0 ? "　新" : ""), 13, null, true, 14));
+                    foreach (string line in one.Lines) logs.Children.Add(Say(line, 12, Of("#3F3F46"), false, 3));
+                }
+            };
+            Button shut = Push("关闭", "Light", delegate { Uncover(); });
+            act = Push("检查更新", "Dark", async delegate {
+                bool newer = news != null && news.Newer;
+                if (updating || newer && session != null && clock.IsEnabled) return;
+                updating = true;
+                act.IsEnabled = false;
+                string problem = "";
+                try
+                {
+                    if (newer) { await Update(said, shut); return; }
+                    act.Content = "正在检查…";
+                    Heard(await Updates.Check(CancellationToken.None));
+                }
+                catch (Wrong wrong) { problem = wrong.Message; }
+                finally { updating = false; shut.IsEnabled = true; }
+                paint();
+                if (problem.Length == 0) return;
+                said.Text = problem + (newer ? "。也可以点「发布页」自己下载" : "");
+                said.Foreground = Red;
+            });
+            paint();
+            if (updating) act.IsEnabled = false;
+            Button site = Push("发布页", "Link", delegate {
+                try { using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updates.Page) { UseShellExecute = true })) { } }
+                catch (System.ComponentModel.Win32Exception) { said.Text = "浏览器没打开，地址是 " + Updates.Page; }
+            });
+            site.HorizontalAlignment = HorizontalAlignment.Center;
+            site.Margin = new Thickness(0, 10, 0, 0);
+            var foot = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
+            foot.Children.Add(Pair(shut, act));
+            foot.Children.Add(site);
+            Cover(stack, foot);
+            page.IsEnabled = false;  // 盖着的时候按回车，别点到下面的「连接」
+        }
+
+        /// <summary>下载、核对、换上、重新打开。下载的时候开始了协助就不换。</summary>
+        async Task Update(TextBlock said, Button shut)
+        {
+            string program = System.Reflection.Assembly.GetExecutingAssembly().Location, odd = Neighbors.Suspicious(program);
+            if (odd.Length > 0) throw new Wrong("程序旁边有个可疑的文件 " + Plain.Line(odd, 60, "…") + "，没有更新。把程序单独挪到一个空文件夹里再试");
+            shut.IsEnabled = false;  // 要点一下才更新的，换到一半别让它在背后重开
+            Release release = news;
+            var percent = new Progress<int>(value => said.Text = "正在下载 " + release.Version + "，" + value + "%");
+            byte[] data = await Updates.Download(release, ((IProgress<int>)percent).Report, CancellationToken.None);
+            if (session != null && clock.IsEnabled) throw new Wrong("协助开始了，这次先不更新");
+            Updates.Replace(program, data, release);
+            Updates.Reopen(program, server);
+            Close();
+        }
+
         void Tick()
         {
             if (session == null || left == null) return;
@@ -670,6 +772,7 @@ namespace FoxranAssist
         {
             cover.Children.Clear();
             cover.Visibility = Visibility.Collapsed;
+            page.IsEnabled = true;
         }
 
         /// <summary>放一个弹窗等客户选；到时间没选、协助结束了都当不同意。</summary>

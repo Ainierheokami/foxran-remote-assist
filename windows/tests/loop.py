@@ -19,6 +19,8 @@ import traceback
 from pathlib import Path
 
 import psutil
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from aiohttp import ClientSession, WSMsgType, web
 from PIL import Image, ImageGrab
 
@@ -1459,6 +1461,61 @@ async def listing(assist):
     return await assist.heard("windows")
 
 
+async def renew(out, work):
+    """更新：版本说明被换掉的、文件被换掉的路都跳过，换上新的重新打开，名字不变。真的更新包只有一份，这里用测试的钥匙签。"""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    real = (out / "FoxranAssist.exe").read_bytes()
+    note = json.dumps({"app": "FoxranAssist", "version": "9.9", "sha256": hashlib.sha256(real).hexdigest(), "size": str(len(real)), "log": "## 9.9 · 2030-01-01\n- 测试的新版"}, ensure_ascii=False)
+    sign = base64.b64encode(key.sign(note.encode(), padding.PKCS1v15(), hashes.SHA256())).decode()
+    asked = []
+
+    async def give(request):
+        road, path = request.match_info["road"], request.match_info["path"]
+        check_quietly(path.startswith("https://github.com/"), "镜像后面接的是完整地址 " + path)
+        latest = path.endswith("/latest/download/latest.json")
+        asked.append((road, latest))
+        if road == "gone":
+            raise web.HTTPBadGateway()
+        if latest:
+            return web.Response(text=json.dumps({"body": note.replace("9.9", "9.8") if road == "forged" else note, "sign": sign}))
+        check_quietly(path.endswith("/download/v9.9/FoxranAssist.exe"), "按版本号下载 " + path)
+        return web.Response(body=real[:-1] + b"x" if road == "swapped" else real)
+
+    app = web.Application()
+    app.router.add_get("/{road}/{path:.*}", give)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", PORT + 1, shutdown_timeout=1).start()
+    folder = work.parent / "更新"
+    folder.mkdir()
+    program = folder / f"Foxran-Assist@http+127.0.0.1+{PORT}.exe"
+    shutil.copy(out / "AssistTests.exe", program)
+    modulus = base64.b64encode(key.public_key().public_numbers().n.to_bytes(256, "big")).decode()
+    roads = " ".join(f"http://127.0.0.1:{PORT + 1}/{road}/" for road in ("gone", "forged", "swapped", "good"))
+    ui = await Window.open(out / "AssistTests.exe", "ui", program, "run", "hidden", env={**os.environ, "UPDATE_KEY": modulus, "UPDATE_SOURCES": roads})
+    fresh = []
+    try:
+        await ui.wait("ok", seconds=20)
+        await ui.do("click 有新版 9.9")
+        await ui.do("find • 测试的新版")
+        check([road for road, latest in asked if latest] == ["gone", "forged", "swapped"], f"打开就查，不通的、签名不对的换下一条 {asked}")
+        await ui.do("click 更新到 9.9")
+        await ui.do("exit")
+        check([road for road, latest in asked if not latest] == ["swapped", "gone", "forged"], f"文件对不上的不用 {asked}")
+        until = time.monotonic() + 15
+        while time.monotonic() < until and not (fresh and not Path(str(program) + ".old").exists()):
+            fresh = [one for one in psutil.process_iter(["exe"]) if one.info["exe"] and Path(one.info["exe"]) == program]
+            await asyncio.sleep(0.2)
+        check(program.read_bytes() == real and len(fresh) == 1, "换上了新的，自己重新打开")
+        check(sorted(one.name for one in folder.iterdir()) == [program.name], "旧的删掉了，名字没变")
+        check(fresh and f"--server http://127.0.0.1:{PORT}" in " ".join(fresh[0].cmdline()), "服务器地址带过去了")
+    finally:
+        for one in fresh:
+            one.kill()
+        await ui.close()
+        await runner.cleanup()
+
+
 async def main(out, desktop):
     base = Path(tempfile.mkdtemp())
     work = base / "work"
@@ -1480,6 +1537,7 @@ async def main(out, desktop):
         said = await plain(out, work, "folder=never,screenshot=never", closed)
         check("asked " not in said, "不允许的连问都不问")
         await window(out, work)
+        await renew(out, work)
         if desktop:
             shots = Path("shots").resolve()
             shots.mkdir(exist_ok=True)
