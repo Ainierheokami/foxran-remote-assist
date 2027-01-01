@@ -219,12 +219,12 @@ namespace FoxranAssist
             var all = new Permits { Debug = true };
             Check(Permits.Kinds.All(kind => all[kind] == Permits.Always) && all.Copy().Debug, "调试模式：五项全是直接允许");
             LastTime.Keep(all.All(), here, spot, true);
-            var kept = new Permits();
-            Check(LastTime.Fill(kept, here, spot) && kept.Debug, "调试模式也记得");
-            kept[Permits.Run] = Permits.Ask;
-            Check(!kept.Debug && kept[Permits.Write] == Permits.Always, "收紧一项就退出调试模式");
+            var again = new Permits();
+            Check(LastTime.Fill(again, here, spot) && again.Debug, "调试模式也记得");
+            again[Permits.Run] = Permits.Ask;
+            Check(!again.Debug && again[Permits.Write] == Permits.Always, "收紧一项就退出调试模式");
             LastTime.Keep(all.All(), here, spot);
-            Check(LastTime.Fill(kept, here, spot) && !kept.Debug, "全部直接允许不等于调试模式");
+            Check(LastTime.Fill(again, here, spot) && !again.Debug, "全部直接允许不等于调试模式");
             var give = new Handover { Server = "https://help.example.com", Sid = "s", Link = Convert.ToBase64String(new byte[32]), Operator = "小林", Calls = 7, Until = DateTime.UtcNow.AddHours(1).Ticks, Have = new[] { "a" } };
             give.Write();
             Handover took = Handover.Take();
