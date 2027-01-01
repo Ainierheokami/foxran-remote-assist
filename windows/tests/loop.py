@@ -3,6 +3,7 @@
 先用 build.ps1 -Tests 编好，再 pip install --require-hashes -r windows/tests/requirements.txt
     python windows/tests/loop.py 编译输出目录             # 不碰桌面：窗口开在看不见的桌面上
     python windows/tests/loop.py 编译输出目录 --renew     # 只跑检查更新和换新版
+    python windows/tests/loop.py 编译输出目录 --only window   # 只跑一段：basics 不开窗口的和更新，window 界面，live 实时操控（要 --desktop）。互不相干，能分到几台机器上同时跑
     python windows/tests/loop.py 编译输出目录 --desktop   # 真的截屏、动鼠标、敲键盘，只在没人用的机器上跑
 """
 
@@ -1038,7 +1039,8 @@ async def live(out, shots):
     try:
         app = psutil.Process(int((await ui.wait("ok", seconds=20)).split()[1]))
         await ui.do("find 允许远程协助这台电脑？")
-        await ui.do("pick 键盘鼠标：每次问我")
+        for name in ("看文件：直接允许", "看屏幕：每次问我", "运行命令：每次问我", "修改文件：每次问我", "键盘鼠标：每次问我"):  # 不靠前面的测试留下什么
+            await ui.do("pick " + name)
         await ui.do("click 同意并连接")
         await ui.do("find 更改权限")
         assist.begin()
@@ -1583,22 +1585,26 @@ async def main(out, desktop):
             await runner.cleanup()
             shutil.rmtree(base, ignore_errors=True)
         return len(bad)
+    only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
+    assert only in ("", "basics", "window", "live") and (only != "live" or desktop), only
     try:
-        said = await plain(out, work, "run=ask,write_file=ask", edit)
-        asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]
-        print("\n".join(asked))
-        check(sum(item.startswith("folder:") for item in asked) == 4 and any(item.endswith("outside") for item in asked) and any("写到链接里" in item and str(Path("outside", "b.txt")) in item for item in asked), "链接指到外面时按真正的位置重新问")
-        check("asked allow:拒绝这个" in said and "你已拒绝" in said, "记录里写了拒绝")
-        said = await plain(out, work, "run=ask,write_file=always,control=always", tricky)
-        asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]
-        check(len(asked) == 2 and all("开机" in item and "Startup" in item for item in asked), f"只有会自动运行的才问，写明真正的位置和后果 {asked}")
-        await sudden(out)
-        await between(out, work)
-        said = await plain(out, work, "folder=never,screenshot=never", closed)
-        check("asked " not in said, "不允许的连问都不问")
-        await window(out, work)
-        await renew(out, work)
-        if desktop:
+        if only in ("", "basics"):
+            said = await plain(out, work, "run=ask,write_file=ask", edit)
+            asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]
+            print("\n".join(asked))
+            check(sum(item.startswith("folder:") for item in asked) == 4 and any(item.endswith("outside") for item in asked) and any("写到链接里" in item and str(Path("outside", "b.txt")) in item for item in asked), "链接指到外面时按真正的位置重新问")
+            check("asked allow:拒绝这个" in said and "你已拒绝" in said, "记录里写了拒绝")
+            said = await plain(out, work, "run=ask,write_file=always,control=always", tricky)
+            asked = [line[6:] for line in said.splitlines() if line.startswith("asked ")]
+            check(len(asked) == 2 and all("开机" in item and "Startup" in item for item in asked), f"只有会自动运行的才问，写明真正的位置和后果 {asked}")
+            await sudden(out)
+            await between(out, work)
+            said = await plain(out, work, "folder=never,screenshot=never", closed)
+            check("asked " not in said, "不允许的连问都不问")
+            await renew(out, work)
+        if only in ("", "window"):
+            await window(out, work)
+        if desktop and only in ("", "live"):
             shots = Path("shots").resolve()
             shots.mkdir(exist_ok=True)
             try:

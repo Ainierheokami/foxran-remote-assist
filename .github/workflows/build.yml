@@ -45,9 +45,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
-      fail-fast: false  # 互不相干的两部分同时跑，各占一台
+      fail-fast: false  # 互不相干的几部分同时跑，各占一台
       matrix:
-        part: [parts, whole]
+        part: [parts, basics, window, live]
     env:
       SUM: ${{ needs.build.outputs.sha256 }}
     steps:
@@ -66,6 +66,7 @@ jobs:
           if ($loose) { $loose; throw '有 action 没钉到提交号' }
           mkdir shots -Force | Out-Null
       - name: 小测试和每一页的图
+        if: matrix.part == 'parts'
         shell: pwsh
         run: |
           ./out/AssistTests.exe shots shots
@@ -83,19 +84,19 @@ jobs:
           ./out/AssistTests.exe speed shots/speed.txt
           $bad += $LASTEXITCODE
           if ($bad) { exit 1 }
-      - if: matrix.part == 'whole'
+      - if: matrix.part != 'parts'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: 真桌面上走一遍
-        if: matrix.part == 'whole'
+        if: matrix.part != 'parts'
         shell: pwsh
         run: |
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           Start-Sleep 2
           python -m pip install --quiet --require-hashes --only-binary :all: -r windows/tests/requirements.txt
           if ($LASTEXITCODE) { exit 1 }
-          python windows/tests/loop.py out --desktop
+          python windows/tests/loop.py out --desktop --only ${{ matrix.part }}
           if ($LASTEXITCODE) { exit 1 }
           if ((Get-FileHash out/FoxranAssist.exe).Hash.ToLower() -ne $env:SUM) { throw '测完文件变了' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

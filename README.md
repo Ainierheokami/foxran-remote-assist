@@ -80,6 +80,7 @@ powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Out 输出目录 -Te
 
 ```powershell
 python windows\tests\loop.py 输出目录             # 窗口开在看不见的桌面上，不动鼠标、不截屏
+python windows\tests\loop.py 输出目录 --only window  # 只跑一段：basics、window、live，互不相干，GitHub 上分开同时跑
 python windows\tests\loop.py 输出目录 --desktop   # 另外真的截屏、点击、打字、测速
 输出目录\AssistTests.exe island 图片目录          # 状态条的各种样子
 输出目录\AssistTests.exe card                     # 显卡和窗口抓取那几条路对不对、退不退得回来
