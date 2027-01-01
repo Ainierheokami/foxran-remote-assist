@@ -847,6 +847,7 @@ async def window(out, work):
         await ui.do("click 断开连接")
         await ui.do("find 协助已结束")
         check(assist.left, "服务器知道对方断开了")
+        kept = {one: one.read_bytes() for one in Path(os.environ["LOCALAPPDATA"], "FoxranAssist").glob("choices-*.txt")}
         await ui.do("click 重新连接")
         await ui.do("find 更改权限")
         check(assist.state == "connected" and not assist.left, "不用新的配对码就接上了")
@@ -864,6 +865,8 @@ async def window(out, work):
         await ui.do("pick 运行命令：每次问我")
         await ui.do("click 确定")
         await ui.do("gone 已连接 · 调试模式")
+        for one, text in kept.items():  # 后面的测试还要照原来的选择问
+            one.write_bytes(text)
         assist.state, assist.end = "over", "协助人结束了"
         assist.bell.set()
         await ui.do("find 协助已结束")

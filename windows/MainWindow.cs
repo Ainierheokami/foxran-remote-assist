@@ -413,7 +413,7 @@ namespace FoxranAssist
 
         static readonly Dictionary<string, string[]> Words = new Dictionary<string, string[]> {
             { Permits.Folder, new[] { "看文件", "文件夹和文件内容" } }, { Permits.Picture, new[] { "看屏幕", "截图和实时画面" } }, { Permits.Run, new[] { "运行命令", "能做任何事" } },
-            { Permits.Write, new[] { "修改文件", "会改动电脑" } }, { Permits.Control, new[] { "键盘鼠标", "等于把整台电脑交给对方" } }
+            { Permits.Write, new[] { "修改文件", "会改动电脑" } }, { Permits.Control, new[] { "键盘鼠标", "等于交出整台电脑" } }
         };
         const string Whole = "放开运行命令或键盘鼠标，就等于把整台电脑交给对方，别的几项关着也拦不住；修改文件也可能换掉你以后会打开的东西";
         static readonly string[][] Answers = { new[] { Permits.Ask, "每次问我" }, new[] { Permits.Always, "直接允许" }, new[] { Permits.Never, "不允许" } };
