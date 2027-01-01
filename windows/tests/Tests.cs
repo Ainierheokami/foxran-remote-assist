@@ -216,6 +216,22 @@ namespace FoxranAssist
             Check(LastTime.Fill(later, here, spot) && later[Permits.Control] == "always" && later[Permits.Run] == "never" && !LastTime.Fill(new Permits(), there, spot), "记得上次给这台服务器选的，别的服务器不算");
             foreach (string kept in Directory.GetFiles(Path.Combine(spot, "FoxranAssist"))) File.WriteAllText(kept, "run=always");
             Check(!LastTime.Fill(new Permits(), here, spot), "存的内容不全就不用");
+            var all = new Permits { Debug = true };
+            Check(Permits.Kinds.All(kind => all[kind] == Permits.Always) && all.Copy().Debug, "调试模式：五项全是直接允许");
+            LastTime.Keep(all.All(), here, spot, true);
+            var kept = new Permits();
+            Check(LastTime.Fill(kept, here, spot) && kept.Debug, "调试模式也记得");
+            kept[Permits.Run] = Permits.Ask;
+            Check(!kept.Debug && kept[Permits.Write] == Permits.Always, "收紧一项就退出调试模式");
+            LastTime.Keep(all.All(), here, spot);
+            Check(LastTime.Fill(kept, here, spot) && !kept.Debug, "全部直接允许不等于调试模式");
+            var give = new Handover { Server = "https://help.example.com", Sid = "s", Link = Convert.ToBase64String(new byte[32]), Operator = "小林", Calls = 7, Until = DateTime.UtcNow.AddHours(1).Ticks, Have = new[] { "a" } };
+            give.Write();
+            Handover took = Handover.Take();
+            Check(took != null && took.Calls == 7 && took.Have[0] == "a" && Handover.Take() == null, "交给管理员身份的新进程，读一次就没了");
+            give.Until = 1;
+            give.Write();
+            Check(Handover.Take() == null, "到时间的不接");
             Directory.Delete(spot, true);
             bool refused = false;
             try { permits[Permits.Run] = "yes"; } catch (ArgumentException) { refused = true; }

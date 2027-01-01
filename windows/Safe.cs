@@ -235,24 +235,27 @@ namespace FoxranAssist
             string text = "";
             Try(delegate { text = RealPath.Small(FileFor(home ?? Home, server), 200).Trim(); });
             var chosen = new Dictionary<string, string>();
+            bool debug = false;
             foreach (string item in text.Split(','))
             {
                 string[] pair = item.Split('=');
+                if (item == "debug=on") { debug = true; continue; }
                 if (pair.Length != 2 || !Permits.Kinds.Contains(pair[0]) || (pair[1] != Permits.Ask && pair[1] != Permits.Always && pair[1] != Permits.Never)) return false;
                 chosen[pair[0]] = pair[1];
             }
             if (chosen.Count != Permits.Kinds.Length) return false;
             permits.Take(chosen);
+            if (debug && chosen.Values.All(value => value == Permits.Always)) permits.Debug = true;
             return true;
         }
 
-        public static void Keep(Dictionary<string, string> chosen, Uri server, string home = null)
+        public static void Keep(Dictionary<string, string> chosen, Uri server, string home = null, bool debug = false)
         {
             Try(delegate {
                 string file = FileFor(home ?? Home, server);
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 File.Delete(file);
-                byte[] text = Encoding.ASCII.GetBytes(string.Join(",", chosen.Select(item => item.Key + "=" + item.Value)));
+                byte[] text = Encoding.ASCII.GetBytes(string.Join(",", chosen.Select(item => item.Key + "=" + item.Value)) + (debug ? ",debug=on" : ""));
                 using (FileStream to = RealPath.Write(file, true)) to.Write(text, 0, text.Length);
             });
         }
@@ -265,6 +268,63 @@ namespace FoxranAssist
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             catch (ArgumentException) { }
+        }
+    }
+
+    /// <summary>协助中换成管理员身份重新打开时，把这次连接交给新的进程。加密存一下，只有这台电脑上的同一个人解得开，读过就删。</summary>
+    public class Handover
+    {
+        public string Server = "", Sid = "", Link = "", Operator = "";
+        public long Calls, Until, Made;
+        public string[] Have = new string[0];
+
+        static string Place { get { return Path.Combine(RealPath.Of(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)), "FoxranAssist", "resume.txt"); } }
+
+        /// <summary>存不下就抛 Wrong，这次连接照旧。</summary>
+        public void Write()
+        {
+            Made = DateTime.UtcNow.Ticks;
+            try
+            {
+                byte[] kept = ProtectedData.Protect(Encoding.UTF8.GetBytes(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(this)), null, DataProtectionScope.CurrentUser);
+                byte[] text = Encoding.ASCII.GetBytes(Convert.ToBase64String(kept));
+                string file = Place;
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.Delete(file);
+                using (FileStream to = RealPath.Write(file, true)) to.Write(text, 0, text.Length);
+            }
+            catch (InvalidOperationException error) { throw new Wrong("没能把这次连接交过去：" + error.Message); }
+            catch (IOException error) { throw new Wrong("没能把这次连接交过去：" + error.Message); }
+            catch (UnauthorizedAccessException error) { throw new Wrong("没能把这次连接交过去：" + error.Message); }
+            catch (CryptographicException error) { throw new Wrong("没能把这次连接交过去：" + error.Message); }
+        }
+
+        /// <summary>取出来并删掉。没有、解不开、放了五分钟以上的、到时间的都是 null。</summary>
+        public static Handover Take()
+        {
+            Handover found = null;
+            try
+            {
+                string text = RealPath.Small(Place, 20000);
+                Drop();
+                if (text.Length == 0) return null;
+                found = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Handover>(Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(text), null, DataProtectionScope.CurrentUser)));
+                if (found == null || Session.ParseServer(found.Server) == null || Convert.FromBase64String(found.Link).Length != 32) return null;
+            }
+            catch (InvalidOperationException) { return null; }
+            catch (FormatException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (CryptographicException) { return null; }
+            long now = DateTime.UtcNow.Ticks;
+            return now - found.Made > TimeSpan.FromMinutes(5).Ticks || found.Until <= now ? null : found;
+        }
+
+        public static void Drop()
+        {
+            try { File.Delete(Place); }
+            catch (InvalidOperationException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 

@@ -136,11 +136,11 @@ namespace FoxranAssist
             name.Margin = new Thickness(10, 0, 0, 0);
             name.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(name);
-            edition = Push(Session.Version, "Link", ShowAbout);
+            edition = Push(Session.Version + " · 检查更新", "Link", delegate { ShowAbout(true); });
             edition.VerticalAlignment = VerticalAlignment.Center;
             edition.Foreground = Gray;
-            edition.ToolTip = "看更新日志、检查更新";
-            AutomationProperties.SetName(edition, "版本 " + Session.Version);
+            edition.ToolTip = "查有没有新版，看更新日志";
+            AutomationProperties.SetName(edition, "版本和更新");
             row.Children.Add(edition);
             foreach (string shape in new[] { Cross, "M0,0 H10" })
             {
@@ -328,16 +328,27 @@ namespace FoxranAssist
 
         public void Preview(Session session, Offer offer) { this.session = session; this.offer = offer; }
 
-        public void ShowOffer(string code)
+        /// <summary>换成管理员身份重新打开后，接着刚才那次。没带过来就从头输配对码。</summary>
+        public void Resume(Handover from)
+        {
+            if (from == null) { ShowCode("没能接上刚才的连接，向对方要一个新的配对码"); return; }
+            session = new Session(from, this);
+            server = session.Server;
+            offer = new Offer { Operator = Plain.Line(from.Operator, 40, "…"), Minutes = Math.Max(1, (int)(session.Until - DateTime.Now).TotalMinutes) };
+            ShowOffer("", true);
+        }
+
+        /// <summary>again：接着刚才那次连接，不用配对码。</summary>
+        public void ShowOffer(string code, bool again = false)
         {
             var stack = new StackPanel();
-            stack.Children.Add(Say("允许远程协助这台电脑？", 23, null, true));
+            stack.Children.Add(Say(again ? "接着协助这台电脑？" : "允许远程协助这台电脑？", 23, null, true));
             var table = new StackPanel();
             string time = offer.Minutes % 60 == 0 ? offer.Minutes / 60 + " 小时" : offer.Minutes + " 分钟";
             var who = new StackPanel();
             who.Children.Add(Say(offer.Operator, 14, null, true));
             who.Children.Add(Say("对方自己填的，没有核实", 12, Amber, false, 1));
-            foreach (var item in new Dictionary<string, FrameworkElement> { { "协助人", who }, { "服务器", Address(session.Server, "", 14) }, { "最长时间", Say(time, 14, null, true) } })
+            foreach (var item in new Dictionary<string, FrameworkElement> { { "协助人", who }, { "服务器", Address(session.Server, "", 14) }, { again ? "还剩" : "最长时间", Say(time, 14, null, true) } })
             {
                 var row = new DockPanel { MinHeight = 36 };
                 TextBlock name = Say(item.Key, 14, Gray);
@@ -354,30 +365,50 @@ namespace FoxranAssist
             stack.Children.Add(card);
             bool filled = LastTime.Fill(session.Permits, session.Server);
             Dictionary<string, string> chosen = session.Permits.All();
-            stack.Children.Add(Choices(Permits.Kinds, chosen, Say(filled ? "能做什么（照上次选的）" : "对方能做什么", 14, null, true), Say(Whole, 12, Amber, false, 4)));
-            stack.Children.Add(AdminRow(code));
+            CheckBox debug = DebugPick(session.Permits.Debug);
+            stack.Children.Add(Choices(Permits.Kinds, chosen, Say(filled ? "能做什么（照上次选的）" : "对方能做什么", 14, null, true), Say(Whole, 12, Amber, false, 4), debug));
+            stack.Children.Add(AdminRow(() => Elevate("--server " + session.Server.GetLeftPart(UriPartial.Authority) + " --code " + CodeOf(code))));
             string note = "随时能改。对方还能查系统信息和日志；由 AI 助手协助操作，记录在对方服务器上留 30 天" + (session.Server.Scheme == "http" ? "。这个地址没有加密，只在自己的局域网里用" : "");
             stack.Children.Add(Say(note, 12, Gray, false, 12));
 
             Button yes = null;
-            yes = Push("同意并连接", "Dark", async delegate {
+            yes = Push(again ? "接着连接" : "同意并连接", "Dark", async delegate {
                 yes.IsEnabled = false;
                 yes.Content = "正在连接…";
                 string problem = "";
-                session.Changed += delegate { Dispatcher.BeginInvoke(new Action(Refresh)); };
-                session.Ended += delegate(string reason) { Dispatcher.BeginInvoke(new Action(delegate { ShowEnd(reason); })); };
-                session.LiveStarted += delegate(Live live) { Dispatcher.BeginInvoke(new Action(delegate { Follow(live); })); };
+                Listen(session);
                 session.Permits.Take(chosen);
-                try { await session.Join(code); }
+                session.Permits.Debug = debug.IsChecked == true;
+                try { await (again ? session.Back() : session.Join(code)); }
                 catch (ServerSaid said) { problem = said.Message; }
                 catch (HttpRequestException) { problem = "连不上服务器，再试一次"; }
                 catch (OperationCanceledException) { problem = "服务器很久没有回应，再试一次"; }
                 if (problem.Length > 0) { session = null; ShowCode(problem); return; }
-                LastTime.Keep(chosen, session.Server);
+                LastTime.Keep(chosen, session.Server, null, session.Permits.Debug);
                 ShowWork();
             });
             stack.Margin = new Thickness(0, 0, 4, 0);
-            Show(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 12), Focusable = false }, Pair(Push("不同意", "Light", delegate { session = null; ShowCode(""); }), yes));
+            Show(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 12), Focusable = false }, Pair(Push("不同意", "Light", delegate { Session given = session; session = null; if (again) Drop(given); ShowCode(""); }), yes));
+        }
+
+        /// <summary>交过来的连接不要了，也要告诉服务器一声，不然那边一直以为还连着。</summary>
+        static async void Drop(Session given) { await given.Refuse(); }
+
+        void Listen(Session one)
+        {
+            one.Changed += delegate { Dispatcher.BeginInvoke(new Action(Refresh)); };
+            one.Ended += delegate(string reason) { Dispatcher.BeginInvoke(new Action(delegate { ShowEnd(reason); })); };
+            one.LiveStarted += delegate(Live live) { Dispatcher.BeginInvoke(new Action(delegate { Follow(live); })); };
+        }
+
+        const string DebugName = "调试模式：全部交给对方，什么都不再问我";
+
+        CheckBox DebugPick(bool on)
+        {
+            var pick = new CheckBox { Content = Say(DebugName, 13, null, true), IsChecked = on, Margin = new Thickness(0, 4, 0, 0), Cursor = Cursors.Hand };
+            pick.ToolTip = "运行命令、改文件、键盘鼠标都直接做，写到开机启动那种地方也不问。只在测试自己的电脑时开";
+            AutomationProperties.SetName(pick, DebugName);
+            return pick;
         }
 
         static readonly Dictionary<string, string[]> Words = new Dictionary<string, string[]> {
@@ -388,7 +419,7 @@ namespace FoxranAssist
         static readonly string[][] Answers = { new[] { Permits.Ask, "每次问我" }, new[] { Permits.Always, "直接允许" }, new[] { Permits.Never, "不允许" } };
 
         /// <summary>逐项选：每次问我、直接允许、不允许。选了就写进 chosen，由调用的地方决定什么时候生效。</summary>
-        UIElement Choices(string[] kinds, Dictionary<string, string> chosen, UIElement title = null, UIElement about = null)
+        UIElement Choices(string[] kinds, Dictionary<string, string> chosen, UIElement title = null, UIElement about = null, CheckBox debug = null)
         {
             var all = new StackPanel();
             var picks = new List<RadioButton>();
@@ -405,7 +436,7 @@ namespace FoxranAssist
                     string value = answer[0];
                     var one = new RadioButton { Style = (Style)Resources["Pick"], Content = answer[1], IsChecked = chosen[kind] == value };
                     AutomationProperties.SetName(one, Words[kind][0] + "：" + answer[1]);
-                    one.Checked += delegate { chosen[kind] = value; };
+                    one.Checked += delegate { chosen[kind] = value; if (debug != null && value != Permits.Always) debug.IsChecked = false; };
                     picks.Add(one);
                     bar.Children.Add(one);
                 }
@@ -437,18 +468,23 @@ namespace FoxranAssist
             both.Children.Add(head);
             both.Children.Add(about);
             both.Children.Add(card);
+            if (debug != null)
+            {
+                debug.Checked += delegate { foreach (RadioButton one in picks) if ((string)one.Content == Answers[1][1]) one.IsChecked = true; };
+                both.Children.Add(debug);
+            }
             return both;
         }
 
-        UIElement AdminRow(string code)
+        UIElement AdminRow(Func<string> open)
         {
             bool already = Queries.IsAdmin();
             var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            TextBlock said = Say(already ? "正以管理员身份运行，能修改系统设置" : "要重启服务、改系统设置，需要管理员身份", 12, already ? Green : Gray);
+            TextBlock said = Say(already ? "正以管理员身份运行，能修改系统设置" : "改系统设置、操作用管理员身份开的游戏，需要管理员身份", 12, already ? Green : Gray);
             said.VerticalAlignment = VerticalAlignment.Center;
             if (!already)
             {
-                Button up = Push("用管理员身份重新打开", "Small", delegate { said.Text = Elevate(code); });
+                Button up = Push("用管理员身份重新打开", "Small", delegate { said.Text = open(); });
                 up.Margin = new Thickness(10, 0, 0, 0);
                 DockPanel.SetDock(up, Dock.Right);
                 row.Children.Add(up);
@@ -458,14 +494,27 @@ namespace FoxranAssist
         }
 
         /// <summary>由 Windows 弹提示问客户。换了进程，只把地址和配对码带过去，同意页还要客户自己点。</summary>
-        string Elevate(string code)
+        string Elevate(string told)
         {
             string program = System.Reflection.Assembly.GetExecutingAssembly().Location, odd = Neighbors.Suspicious(program);
             if (odd.Length > 0) return "程序旁边有个可疑的文件 " + Plain.Line(odd, 60, "…") + "，不能用管理员身份打开。把程序单独挪到一个空文件夹里再试";
-            var info = new System.Diagnostics.ProcessStartInfo(program, "--server " + session.Server.GetLeftPart(UriPartial.Authority) + " --code " + CodeOf(code)) { Verb = "runas", UseShellExecute = true };
+            var info = new System.Diagnostics.ProcessStartInfo(program, told) { Verb = "runas", UseShellExecute = true };
             try { using (System.Diagnostics.Process.Start(info)) { } }
             catch (System.ComponentModel.Win32Exception error) { return error.NativeErrorCode == 1223 ? "你取消了，可以继续用普通身份连接" : "没打开：" + error.Message; }
             Dispatcher.BeginInvoke(new Action(Close));
+            return "";
+        }
+
+        /// <summary>协助中换成管理员身份：连接交给新的进程，不用再要配对码。没换成就照旧连着。</summary>
+        string ElevateNow()
+        {
+            LastTime.Keep(session.Permits.All(), session.Server, null, session.Permits.Debug);
+            try { session.Hand(offer.Operator).Write(); }
+            catch (Wrong wrong) { return wrong.Message; }
+            string problem = Elevate("--resume");
+            if (problem.Length > 0) { Handover.Drop(); return problem; }
+            closing = true;
+            session.HandedOver();
             return "";
         }
 
@@ -531,7 +580,7 @@ namespace FoxranAssist
             list.VerticalAlignment = VerticalAlignment.Top;
             list.Margin = new Thickness(0, 0, 0, 18);
             body.Children.Add(list);
-            Show(body, Push("断开连接", "Danger", delegate { Leave("你断开了连接"); }));
+            Show(body, Push("断开连接", "Danger", delegate { Leave(Mine); }));
             clock.Start();
             StayAwake(true);
             Refresh();
@@ -541,7 +590,7 @@ namespace FoxranAssist
         {
             if (log == null || session == null) return;
             Brush color = session.Online ? Green : Amber;
-            status.Text = session.Online ? "已连接" : "网络断了，正在重连";
+            status.Text = !session.Online ? "网络断了，正在重连" : session.Permits.Debug ? "已连接 · 调试模式" : "已连接";
             status.Foreground = dot.Fill = color;
             Tick();
             Op[] ops;
@@ -600,8 +649,10 @@ namespace FoxranAssist
             if (cover.Visibility == Visibility.Visible) return;
             Dictionary<string, string> chosen = session.Permits.All();
             var stack = new StackPanel();
-            stack.Children.Add(Choices(Permits.Kinds, chosen, Say("对方能做什么？", 18, null, true), Say("点确定后马上生效。" + Whole, 13, Gray, false, 6)));
-            Button done = Push("确定", "Dark", delegate { session.SetPermits(chosen); LastTime.Keep(chosen, session.Server); Uncover(); });
+            CheckBox debug = DebugPick(session.Permits.Debug);
+            stack.Children.Add(Choices(Permits.Kinds, chosen, Say("对方能做什么？", 18, null, true), Say("点确定后马上生效。" + Whole, 13, Gray, false, 6), debug));
+            stack.Children.Add(AdminRow(ElevateNow));
+            Button done = Push("确定", "Dark", delegate { session.SetPermits(chosen, debug.IsChecked == true); LastTime.Keep(chosen, session.Server, null, session.Permits.Debug); Uncover(); });
             done.Margin = new Thickness(0, 10, 0, 0);
             Cover(stack, done);
         }
@@ -644,13 +695,6 @@ namespace FoxranAssist
 
         // ---- 版本和更新 ----
 
-        /// <summary>打开程序时悄悄看一眼，连不上就算了，不打扰。</summary>
-        public async void LookForNews()
-        {
-            try { Heard(await Updates.Check(CancellationToken.None)); }
-            catch (Exception) { }  // 自己悄悄做的事，出什么错都不能把程序带倒
-        }
-
         /// <summary>查到了：有新版就在标题旁边写出来。</summary>
         public void Heard(Release release)
         {
@@ -661,7 +705,8 @@ namespace FoxranAssist
             AutomationProperties.SetName(edition, "有新版 " + release.Version);
         }
 
-        public void ShowAbout()
+        /// <summary>check：打开就去查一次，不用再点一下。</summary>
+        public void ShowAbout(bool check = false)
         {
             if (cover.Visibility == Visibility.Visible) return;
             var stack = new StackPanel();
@@ -718,6 +763,7 @@ namespace FoxranAssist
             foot.Children.Add(site);
             Cover(stack, foot);
             page.IsEnabled = false;  // 盖着的时候按回车，别点到下面的「连接」
+            if (check && news == null && !updating) act.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         }
 
         /// <summary>下载、核对、换上、重新打开。下载的时候开始了协助就不换。</summary>
@@ -942,9 +988,11 @@ namespace FoxranAssist
             bool leave = await OnScreen(() => Ask(delegate(Panel stack) {
                 FillAsk(stack, "对方操作不了这个窗口", new[] { "窗口：", aim.Title }, new[] { "程序：", aim.App.Length > 0 ? aim.App : "查不到" },
                     new[] { "原因：", "它是用管理员身份开的，Windows 不让这个程序往里点" });
-                stack.Children.Add(Say("想让对方操作它，就断开连接，向对方要一个新的配对码，在同意页点「用管理员身份重新打开」", 13, Of("#3F3F46"), false, 12));
-            }, "知道了", "断开连接", AskSeconds, session.Stopping));
-            if (leave) Leave("你断开了连接");
+                stack.Children.Add(Say("想让对方操作它，就用管理员身份重新打开这个程序。Windows 会再问你一次，打开后点「接着连接」，不用新的配对码", 13, Of("#3F3F46"), false, 12));
+            }, "知道了", "用管理员身份重新打开", AskSeconds, session.Stopping));
+            if (!leave || session == null) return;
+            string problem = ElevateNow();
+            if (problem.Length > 0) MessageBox.Show(this, problem, Title);
         }
 
         /// <summary>标题由这边写。lines 是一行行的「说明、内容」，内容空的不显示；服务器给的话都标明是对方说的。</summary>
@@ -1039,8 +1087,39 @@ namespace FoxranAssist
                 ((FrameworkElement)item).HorizontalAlignment = HorizontalAlignment.Center;
                 stack.Children.Add(item);
             }
-            Show(stack, Pair(Push("保存操作记录", "Light", Save), Push("关闭", "Dark", Close)));
+            TextBlock wrong = Say("", 13, Red, false, 12);
+            AutomationProperties.SetLiveSetting(wrong, AutomationLiveSetting.Assertive);
+            wrong.TextAlignment = TextAlignment.Center;
+            stack.Children.Add(wrong);
+            Action other = delegate { session = null; ShowCode(""); };
+            if (reason != Mine || !session.CanReturn) { Show(stack, Pair(Push("保存操作记录", "Light", Save), Push("输入新的配对码", "Dark", other))); return; }
+            Button link = Push("输入新的配对码", "Link", other), back = null;
+            link.HorizontalAlignment = HorizontalAlignment.Center;
+            link.Margin = new Thickness(0, 12, 0, 0);
+            back = Push("重新连接", "Dark", async delegate {
+                back.IsEnabled = link.IsEnabled = false;
+                back.Content = "正在连接…";
+                Session old = session;
+                string problem = "";
+                await old.Told;
+                var again = new Session(old, this);
+                Listen(again);
+                try { await again.Back(); }
+                catch (ServerSaid said) { problem = said.Message; }
+                catch (HttpRequestException) { problem = "连不上服务器，再试一次"; }
+                catch (OperationCanceledException) { problem = "服务器很久没有回应，再试一次"; }
+                if (problem.Length == 0) { session = again; ShowWork(); return; }
+                wrong.Text = problem;
+                back.Content = "重新连接";
+                back.IsEnabled = link.IsEnabled = true;
+            });
+            var foot = new StackPanel();
+            foot.Children.Add(Pair(Push("保存操作记录", "Light", Save), back));
+            foot.Children.Add(link);
+            Show(stack, foot);
         }
+
+        const string Mine = "你断开了连接";
 
         void Save()
         {

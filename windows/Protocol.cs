@@ -128,13 +128,22 @@ namespace FoxranAssist
             set
             {
                 if (!Kinds.Contains(kind) || (value != Ask && value != Always && value != Never)) throw new ArgumentException(kind + "=" + value);
-                lock (now) now[kind] = value;
+                lock (now) { now[kind] = value; if (value != Always) debug = false; }
             }
+        }
+
+        bool debug;
+
+        /// <summary>调试模式：五项全是直接允许，连写到开机启动那种地方也不再单独问。收紧任何一项就自己关掉。</summary>
+        public bool Debug
+        {
+            get { lock (now) return debug; }
+            set { lock (now) { debug = value; if (value) foreach (string kind in Kinds) now[kind] = Always; } }
         }
 
         public Dictionary<string, string> All() { lock (now) return new Dictionary<string, string>(now); }
         public void Take(Dictionary<string, string> other) { foreach (var item in other) this[item.Key] = item.Value; }
-        public Permits Copy() { var made = new Permits(); made.Take(All()); return made; }
+        public Permits Copy() { var made = new Permits(); made.Take(All()); made.Debug = Debug; return made; }
 
         /// <summary>看屏幕和动键鼠一起要的时候，合起来是什么：不许 > 要问 > 直接允许。</summary>
         public string Together(params string[] kinds)

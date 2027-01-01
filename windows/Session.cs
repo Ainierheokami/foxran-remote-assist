@@ -53,7 +53,7 @@ namespace FoxranAssist
 
     public class Session
     {
-        public const string Version = "3.3";
+        public const string Version = "3.4";
         const int MaxText = 200000, MaxFile = 4000000, MaxReply = 6000000;
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 32000000 };
 
@@ -87,6 +87,73 @@ namespace FoxranAssist
         public event Action<string> Ended = delegate { };
         public event Action<Live> LiveStarted = delegate { };
 
+        readonly TaskCompletionSource<bool> told = new TaskCompletionSource<bool>();
+
+        /// <summary>自己断开以后，接着用原来那次连接，不用再要配对码。这一场先停干净，操作记录接着往下写。</summary>
+        public Session(Session old, IConsent consent) : this(old.Server, consent)
+        {
+            link = old.link; sid = old.sid;
+            calls = Interlocked.Read(ref old.calls) + 1;
+            agreedSeconds = old.agreedSeconds;
+            Permits.Take(old.Permits.All());
+            Permits.Debug = old.Permits.Debug;
+            Started = old.Started; Until = old.Until;
+            lock (old.have) have.AddRange(old.have);
+            lock (old.Ops) Ops.AddRange(old.Ops);
+        }
+
+        /// <summary>换成管理员身份重新打开的，接着用交过来的那次连接。</summary>
+        public Session(Handover from, IConsent consent) : this(ParseServer(from.Server), consent)
+        {
+            link = Convert.FromBase64String(from.Link); sid = from.Sid;
+            calls = from.Calls;
+            Started = DateTime.Now;
+            Until = new DateTime(from.Until, DateTimeKind.Utc).ToLocalTime();
+            have.AddRange(from.Have);
+        }
+
+        /// <summary>交给新的进程要带的东西。编号往前跳一段：交过去之前，这边还会再问几次。</summary>
+        public Handover Hand(string helper)
+        {
+            string[] now;
+            lock (have) now = have.ToArray();
+            return new Handover { Server = Server.GetLeftPart(UriPartial.Authority), Sid = sid, Link = Convert.ToBase64String(link), Operator = helper, Calls = Interlocked.Read(ref calls) + 100000, Until = Until.ToUniversalTime().Ticks, Have = now };
+        }
+
+        /// <summary>已经有新的进程接手：这边停下，不告诉服务器断开。</summary>
+        public void HandedOver() { Finish("换成管理员身份重新打开了"); }
+
+        /// <summary>交过来的连接，客户不想接着用了：告诉服务器断开。</summary>
+        public async Task Refuse()
+        {
+            up = new SealedBox(Seal.Sub(link, "c2s"));
+            down = new SealedBox(Seal.Sub(link, "s2c"));
+            await Leave("你没有接着连").ConfigureAwait(false);
+        }
+
+        /// <summary>自己断开的，时间还没到，能接着连。</summary>
+        public bool CanReturn { get { return link != null && Until > DateTime.Now.AddSeconds(10); } }
+
+        /// <summary>等服务器知道断开了再连回去，不然晚到的「断开」会把刚连上的又断掉。</summary>
+        public Task Told { get { return told.Task; } }
+
+        /// <summary>接着原来那次连接。服务器那边已经结束、到时间了的，会说原因。</summary>
+        public async Task Back()
+        {
+            up = new SealedBox(Seal.Sub(link, "c2s"));
+            down = new SealedBox(Seal.Sub(link, "s2c"));
+            Dictionary<string, object> data;
+            try { data = await Call("back", new { info = Queries.Info(), allow = Permits.All() }, stop.Token).ConfigureAwait(false); }
+            catch (ServerSaid said)
+            {
+                if (said.Code == 404 || said.Code == 405) throw new ServerSaid(said.Code, "协助人的服务器还不支持重新连接，向对方要一个新的配对码");
+                throw;
+            }
+            DateTime until = DateTime.Now.AddSeconds(Convert.ToInt32(data["seconds_left"]));
+            if (until < Until) Until = until;
+            var ignored = Task.Run(new Func<Task>(Listen));
+        }
+
         public Session(Uri server, IConsent consent)
         {
             Server = server;
@@ -99,10 +166,11 @@ namespace FoxranAssist
         // ---- 权限（只能由客户在这边改，服务器改不了） ----
 
         /// <summary>改了马上生效，也马上告诉服务器，不等这次长轮询结束。</summary>
-        public void SetPermits(Dictionary<string, string> chosen)
+        public void SetPermits(Dictionary<string, string> chosen, bool? debug = null)
         {
             Dictionary<string, string> before = Permits.All();
             Permits.Take(chosen);
+            if (debug != null) Permits.Debug = debug.Value;
             if (chosen.Keys.Any(kind => Permits[kind] != before[kind] && Permits[kind] != Permits.Never)) cooling.Clear();  // 自己放开了，就别再拦着问
             if (Permits[Permits.Folder] == Permits.Never) lock (folders) folders.Clear();
             if (Permits[Permits.Run] == Permits.Never && before[Permits.Run] != Permits.Never)
@@ -365,9 +433,10 @@ namespace FoxranAssist
         /// <summary>客户按了断开、关了窗口，或者到时间：正在跑的命令一起停掉。</summary>
         public async Task Leave(string reason)
         {
-            if (Finish(reason))
-                try { using (var limit = new CancellationTokenSource(4000)) await Call("leave", new { }, limit.Token).ConfigureAwait(false); }
-                catch (Exception) { }  // 告诉不到也没关系，这边已经停了
+            if (!Finish(reason)) return;
+            try { using (var limit = new CancellationTokenSource(4000)) await Call("leave", new { }, limit.Token).ConfigureAwait(false); }
+            catch (Exception) { }  // 告诉不到也没关系，这边已经停了
+            told.TrySetResult(true);
         }
 
         bool Finish(string reason)
@@ -510,7 +579,7 @@ namespace FoxranAssist
 
         async Task MustAgree(Op op)
         {
-            op.Auto = Allowed(op.Kind) && op.Warning.Length == 0;
+            op.Auto = Allowed(op.Kind) && (op.Warning.Length == 0 || Permits.Debug);
             if (!op.Auto && !await Asking(op.Kind, () => consent.Allow(op, stop.Token)).ConfigureAwait(false)) throw new Refused("对方没有同意，或者 60 秒内没有选择");
             stop.Token.ThrowIfCancellationRequested();
         }

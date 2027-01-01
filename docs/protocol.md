@@ -60,8 +60,11 @@
 | poll | `{have: [op_id], allow}` | `{op, live, seconds_left}`，没事最多挂 25 秒 |
 | result | `{op_id, state: done/failed/refused, text, image}` | `{ok}` |
 | leave | `{}` | `{ok}` |
+| back | `{info, allow}` | `{seconds_left}` |
 
-协助结束后，后三个回 `{over: "原因"}`；过了十分钟钥匙也删了，只回 410。
+协助结束后，后四个回 `{over: "原因"}`；过了十分钟钥匙也删了，只回 410。
+
+`back` 是对方自己断开（leave）以后又连回来：用原来的 `sid` 和钥匙，`n` 接着往上数，到原来说好的时间为止。这种结束的钥匙留到那个时间。协助人结束的不能连回来。还连着的时候发也可以，用在换成管理员身份重新打开的程序接手时：`n` 先往前跳一段，旧的程序不发 leave 就停下。
 
 `allow` 是现在的权限，每次 poll 都带最新的：
 

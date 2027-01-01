@@ -198,6 +198,13 @@ def routes():
         assist.left, assist.state = True, "over"
         return answer(ok=True)
 
+    async def back(request):
+        assist, data, answer = await opened("back", request)
+        if not assist.left:
+            return answer(over="协助人结束了")
+        assist.left, assist.state, assist.allow = False, "connected", data["allow"]
+        return answer(seconds_left=3000)
+
     async def live(request):
         ws = web.WebSocketResponse(max_msg_size=64_000_000, compress=False)
         await ws.prepare(request)
@@ -239,7 +246,7 @@ def routes():
             assist.ws = None
         return ws
 
-    for name, handler in (("look", look), ("join", join), ("poll", poll), ("result", result), ("leave", leave)):
+    for name, handler in (("look", look), ("join", join), ("poll", poll), ("result", result), ("leave", leave), ("back", back)):
         app.router.add_post("/remote-assist/client/" + name, handler)
     app.router.add_get("/remote-assist/live", live)
     return app
@@ -840,6 +847,28 @@ async def window(out, work):
         await ui.do("click 断开连接")
         await ui.do("find 协助已结束")
         check(assist.left, "服务器知道对方断开了")
+        await ui.do("click 重新连接")
+        await ui.do("find 更改权限")
+        check(assist.state == "connected" and not assist.left, "不用新的配对码就接上了")
+        await ui.do("click 更改权限")
+        await ui.do("tick " + DEBUG)
+        await ui.do("picked 键盘鼠标：直接允许")
+        await ui.do("click 确定")
+        await ui.do("find 已连接 · 调试模式")
+        boot = Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs/Startup/foxran-test.txt")
+        try:
+            check((await later("开机启动", "write_file", path=str(boot), content="x"))["state"] == "done" and boot.exists(), "调试模式下写到开机启动也不问")
+        finally:
+            boot.unlink(missing_ok=True)
+        await ui.do("click 更改权限")
+        await ui.do("pick 运行命令：每次问我")
+        await ui.do("click 确定")
+        await ui.do("gone 已连接 · 调试模式")
+        assist.state, assist.end = "over", "协助人结束了"
+        assist.bell.set()
+        await ui.do("find 协助已结束")
+        await ui.do("gone 重新连接")
+        await ui.do("find 输入新的配对码")
         loaded = [Path(one.path) for one in app.memory_maps(grouped=True)]
         used = sorted(one.name for one in loaded if one.parent.name == folder.name and one.suffix.lower() == ".dll")
         real = {one.stem.lower() for one in loaded if one.parent.name.lower() == "system32"} & set(planted)
@@ -849,6 +878,9 @@ async def window(out, work):
         await ui.do("exit")
     finally:
         await ui.close()
+
+
+DEBUG = "调试模式：全部交给对方，什么都不再问我"
 
 
 # ---- 三、实时操控，要真桌面 ----
@@ -1506,9 +1538,11 @@ async def renew(out, work):
     fresh = []
     try:
         await ui.wait("ok", seconds=20)
-        await ui.do("click 有新版 9.9")
+        await asyncio.sleep(1)
+        check(not asked, f"不点就不去查 {asked}")
+        await ui.do("click 版本和更新")
         await ui.do("find • 测试的新版")
-        check([road for road, latest in asked if latest] == ["gone", "forged", "swapped"], f"打开就查，不通的、签名不对的换下一条 {asked}")
+        check([road for road, latest in asked if latest] == ["gone", "forged", "swapped"], f"点开就查，不通的、签名不对的换下一条 {asked}")
         await ui.do("click 更新到 9.9")
         await ui.do("exit")
         check([road for road, latest in asked if not latest] == ["swapped", "gone", "forged"], f"文件对不上的不用 {asked}")

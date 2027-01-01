@@ -2,7 +2,7 @@
 param([string]$Out = $PSScriptRoot, [switch]$Tests)
 $ErrorActionPreference = 'Stop'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-$references = @('System.dll', 'System.Core.dll', 'System.Numerics.dll', 'System.Net.Http.dll', 'System.Web.Extensions.dll', 'System.Management.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xaml.dll',
+$references = @('System.dll', 'System.Core.dll', 'System.Numerics.dll', 'System.Net.Http.dll', 'System.Web.Extensions.dll', 'System.Management.dll', 'System.Security.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xaml.dll',
     'WPF\WindowsBase.dll', 'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll', 'WPF\UIAutomationTypes.dll', 'WPF\UIAutomationProvider.dll', 'WPF\UIAutomationClient.dll') | ForEach-Object { '/r:' + (Join-Path $framework $_) }
 $assets = Join-Path $PSScriptRoot 'assets'
 $common = @('/nologo', '/utf8output', '/codepage:65001', '/optimize+', '/unsafe', '/platform:anycpu', '/warn:3', "/win32manifest:$PSScriptRoot\app.manifest", "/win32icon:$assets\app.ico", "/resource:$assets\logo.png,logo.png", "/resource:$(Split-Path $PSScriptRoot)\CHANGELOG.md,CHANGELOG.md") + $references

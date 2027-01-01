@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -8,8 +9,8 @@ using System.Windows;
 [assembly: AssemblyTitle("Foxran 远程协助")]
 [assembly: AssemblyProduct("Foxran 远程协助")]
 [assembly: AssemblyDescription("让别人在你同意后帮你检查电脑")]
-[assembly: AssemblyVersion("3.3.0.0")]
-[assembly: AssemblyFileVersion("3.3.0.0")]
+[assembly: AssemblyVersion("3.4.0.0")]
+[assembly: AssemblyFileVersion("3.4.0.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]  // 旁边放着同名的 DLL 也不会用
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 
@@ -39,7 +40,7 @@ namespace FoxranAssist
             Uri server = at >= 0 && at + 1 < args.Length ? Session.ParseServer(args[at + 1]) : null;
             Updates.Sweep(Assembly.GetExecutingAssembly().Location);
             var main = new MainWindow(server ?? Session.ServerFromFileName(Assembly.GetExecutingAssembly().Location), server != null && code >= 0 && code + 1 < args.Length ? args[code + 1] : "");
-            app.Startup += delegate { main.LookForNews(); };  // 要等界面线程转起来：早了，查完会回到别的线程去改界面
+            if (args.Contains("--resume")) main.Resume(Handover.Take());  // 协助中换成管理员身份的，到同意页停下，还要客户自己点
             app.Run(main);
         }
     }
