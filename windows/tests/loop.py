@@ -218,7 +218,8 @@ def routes():
         key, both, got = seal.sub(assist.link, "live"), f"{assist.sid}|{assist.live}|{hello['a']}|{ours}", 0
         up, down = seal.sub(key, "up|" + both), seal.sub(key, "down|" + both)
         await ws.send_json({"t": "hi", "b": ours})
-        check_quietly(seal.open_(up, bytes(8), (await ws.receive(5)).data).rstrip() == b'\0{"t":"here"}', "先证明自己有钥匙")
+        first = seal.open_(up, bytes(8), (await ws.receive(5)).data)
+        check_quietly(first[:1] == b"\0" and json.loads(first[1:])["t"] == "here", "先证明自己有钥匙")
         assist.down, assist.sent = down, 0
         assist.ws, assist.links = ws, assist.links + 1
         await assist.send("start", id=assist.live, **assist.start)
