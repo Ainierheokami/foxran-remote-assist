@@ -286,6 +286,17 @@ namespace FoxranAssist
             Check(flow.CanSend(10) && !flow.CanSend(2000) && flow.Oldest(2000) == 1995, "确认了就接着发，等久了不攒");
             flow.Ack(5);
             Check(flow.CanSend(2000), "只剩一帧还能发");
+            Check(flow.Ack(6, 306) == 300 && flow.Ack(6, 400) == -1, "知道这一帧等了多久");
+
+            // 网络跟不上就压小一点，好了再慢慢加回来
+            var ease = new Ease();
+            long clock = 0;
+            for (int i = 0; i < 30; i++) ease.Took(300, clock += 100);
+            Check(ease.Quality(80) == 80, "一直是这个来回时间，是离得远，不降");
+            for (int i = 0; i < 100; i++) { ease.Took(1000, clock += 100); ease.Quality(80); }
+            Check(ease.Quality(80) == 45 && ease.Quality(40) == 40, "堵了往下降，有个底；本来就低的不动");
+            for (int i = 0; i < 400; i++) ease.Took(310, clock += 100);
+            Check(ease.Quality(80) == 80, "通了加回来");
 
             // 暂停
             var pauses = new Pauses();

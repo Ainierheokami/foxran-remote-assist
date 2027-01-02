@@ -9,8 +9,8 @@ using System.Windows;
 [assembly: AssemblyTitle("Foxran 远程协助")]
 [assembly: AssemblyProduct("Foxran 远程协助")]
 [assembly: AssemblyDescription("让别人在你同意后帮你检查电脑")]
-[assembly: AssemblyVersion("3.4.0.0")]
-[assembly: AssemblyFileVersion("3.4.0.0")]
+[assembly: AssemblyVersion("3.5.0.0")]
+[assembly: AssemblyFileVersion("3.5.0.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]  // 旁边放着同名的 DLL 也不会用
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2")]
 

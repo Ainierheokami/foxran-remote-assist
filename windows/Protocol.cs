@@ -307,10 +307,47 @@ namespace FoxranAssist
             lock (waiting) return waiting.Count < Most && (waiting.Count < 2 || now - waiting.Peek().Tick < SlowMs);
         }
         public void Sent(Frame frame) { lock (waiting) waiting.Enqueue(frame); }
-        public void Ack(int n) { lock (waiting) while (waiting.Count > 0 && waiting.Peek().N <= n) waiting.Dequeue(); }
+        /// <summary>返回这一帧从发出到确认用了多久，早就确认过的是 -1。</summary>
+        public long Ack(int n, long now = 0)
+        {
+            long took = -1;
+            lock (waiting) while (waiting.Count > 0 && waiting.Peek().N <= n) took = now - waiting.Dequeue().Tick;
+            return took;
+        }
         /// <summary>最早那帧等了多久。</summary>
         public long Oldest(long now) { lock (waiting) return waiting.Count == 0 ? 0 : now - waiting.Peek().Tick; }
         public void Clear() { lock (waiting) waiting.Clear(); }
+    }
+
+    /// <summary>网络跟不上时把图压小一点：宁可糊一点，也要动得起来。看的是比最快的时候多等了多久，离得远的不吃亏。</summary>
+    public class Ease
+    {
+        const int Least = 45, Cut = 10, Back = 5, LateMs = 250, FineMs = 100;
+        readonly object gate = new object();
+        double late, best = double.MaxValue;
+        long next;
+        int less;
+
+        public void Clear() { lock (gate) { late = 0; best = double.MaxValue; next = 0; } }
+        public void Took(long ms, long now)
+        {
+            lock (gate)
+            {
+                best = Math.Min(best, ms);
+                late = late * 0.7 + (ms - best) * 0.3;
+                if (now < next) return;
+                if (late > LateMs && less < 100) { less += Cut; next = now + 1000; }
+                else if (late < FineMs && less > 0) { less = Math.Max(0, less - Back); next = now + 3000; }
+            }
+        }
+        public int Quality(int wanted)
+        {
+            lock (gate)
+            {
+                less = Math.Min(less, Math.Max(0, wanted - Least));
+                return wanted - less;
+            }
+        }
     }
 
     /// <summary>为什么停着。管理员确认 > 点了暂停 > 对方在用键鼠（停手 3 秒算用完）。</summary>

@@ -107,7 +107,8 @@ namespace FoxranAssist
 
     public class Live
     {
-        const int Retries = 3, DeadMs = 15000;
+        const int DeadMs = 15000, SteadyMs = 20000;
+        static readonly int[] Again = { 1000, 2000, 4000, 8000, 15000 };  // 断了隔多久再连；服务器只等 60 秒
 
         readonly Uri address;
         readonly byte[] link;
@@ -121,6 +122,7 @@ namespace FoxranAssist
         readonly History history = new History();
         readonly Parts parts = new Parts();
         readonly Flow flow = new Flow();
+        readonly Ease ease = new Ease();
         readonly Pauses pauses = new Pauses();
         readonly object sending = new object(), allowing = new object();
         readonly SemaphoreSlim beginning = new SemaphoreSlim(1, 1);
@@ -137,6 +139,8 @@ namespace FoxranAssist
         int over, frames, views, listing;
         bool agreed, agreedControl, aimed;
         bool asked;  // 这一场弹窗问过
+        volatile string broke = "";  // 上次为什么断的，连回去时告诉服务器
+        long upAt;
 
         public readonly string Id;
         /// <summary>界面上要显示的。State：connecting、asking、on、offline、over。Why：对方在用、点了暂停、系统在问。</summary>
@@ -179,19 +183,37 @@ namespace FoxranAssist
         {
             for (int tries = 0; over == 0; )
             {
+                upAt = long.MaxValue;
                 try { await Once().ConfigureAwait(false); }
-                catch (Exception) { }  // 连不上、断了、超时都一样：再连，连不上就算了
+                catch (Exception wrong) { Broke("连接", wrong); }  // 连不上、断了、超时都一样：再连，连不上就算了
+                if (upAt != long.MaxValue && Now - upAt >= SteadyMs) tries = 0;  // 好好连过一阵的，次数重新算，不然看久了断几次就不连了
                 socket = null;
                 if (hands != null) hands.Cancel("连接断了");  // 断开那一刻就松开所有按键
                 if (over != 0) break;
-                if (tries++ >= Retries) { End("连接断了，实时操作停了", false); break; }
+                if (tries++ >= Again.Length) { End("连接断了，实时操作停了", false); break; }
                 Show("offline");
-                try { await Task.Delay(new[] { 1000, 4000, 10000 }[tries - 1], stop.Token).ConfigureAwait(false); }
+                try { await Task.Delay(Again[tries - 1], stop.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { }
             }
             stopped.Set();
             if (guard != null) guard.Dispose();
             if (hands != null) hands.Dispose();
+        }
+
+        /// <summary>只记最先出的那个错，后面的都是它带出来的。只说错误种类，不带内容。</summary>
+        void Broke(string where, Exception wrong)
+        {
+            if (broke.Length > 0) return;
+            var all = wrong as AggregateException;
+            if (all != null) wrong = all.Flatten().InnerException ?? wrong;
+            var kinds = new List<string>();
+            for (Exception one = wrong; one != null && kinds.Count < 4; one = one.InnerException)
+            {
+                var web = one as WebSocketException;
+                var net = one as System.Net.Sockets.SocketException;
+                kinds.Add(one.GetType().Name + (web != null ? " " + web.WebSocketErrorCode : net != null ? " " + net.SocketErrorCode : ""));
+            }
+            broke = where + "：" + string.Join(" < ", kinds);
         }
 
         async Task Once()
@@ -217,6 +239,7 @@ namespace FoxranAssist
                         if (got.MessageType == WebSocketMessageType.Close)
                         {
                             if (ws.CloseStatus == WebSocketCloseStatus.PolicyViolation) End("服务器没有接受这次连接", false);
+                            if (broke.Length == 0) broke = "对面关的 " + (int)(ws.CloseStatus ?? 0);
                             return;
                         }
                         whole.Write(part.Array, 0, got.Count);
@@ -231,7 +254,10 @@ namespace FoxranAssist
                             if (got.MessageType != WebSocketMessageType.Text || b.Length != 32) throw new Forged();
                             channel = new Channel(link, sid, Id, a, b);
                             socket = ws;
-                            Task ignored = Say("here");
+                            upAt = Now;
+                            ease.Clear();
+                            Task ignored = broke.Length > 0 ? Say("here", "text", broke) : Say("here");
+                            broke = "";
                             continue;
                         }
                         if (got.MessageType != WebSocketMessageType.Binary) throw new Forged();
@@ -342,7 +368,8 @@ namespace FoxranAssist
                         Changed();
                         break;
                     case "ack":
-                        flow.Ack((int)Pick.Number(data, "n", 0));
+                        long took = flow.Ack((int)Pick.Number(data, "n", 0), Now);
+                        if (took >= 0) ease.Took(took, Now);
                         acked.Set();
                         break;
                     case "stop":
@@ -600,7 +627,7 @@ namespace FoxranAssist
                     Pump(ws, eye, beat, first);
                 }
             }
-            catch (Exception) { if (over == 0) ws.Abort(); }  // 断开重连，重新来过
+            catch (Exception wrong) { if (over == 0) { if (socket == ws) Broke("画面", wrong); ws.Abort(); } }  // 断开重连，重新来过
         }
 
         void Pump(ClientWebSocket ws, Eye eye, Beat beat, View first)
@@ -618,7 +645,7 @@ namespace FoxranAssist
             {
                 if (!flow.CanSend(Now))
                 {
-                    if (flow.Oldest(Now) > DeadMs) { ws.Abort(); return; }  // 对面早就没了
+                    if (flow.Oldest(Now) > DeadMs) { if (broke.Length == 0) broke = "15 秒没有回音"; ws.Abort(); return; }  // 对面早就没了
                     WaitHandle.WaitAny(new WaitHandle[] { acked, stopped }, 20);
                     continue;
                 }
@@ -693,7 +720,7 @@ namespace FoxranAssist
                     int length = 0;
                     if (changed)
                     {
-                        MemoryStream image = eye.Pack(now.Spec.Max, now.Spec.Quality);
+                        MemoryStream image = eye.Pack(now.Spec.Max, ease.Quality(now.Spec.Quality));
                         length = (int)image.Length;
                         frame.W = eye.Wide; frame.H = eye.High; frame.Rect = eye.Rect;
                         eye.Remember();
