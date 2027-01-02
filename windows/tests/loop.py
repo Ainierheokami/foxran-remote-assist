@@ -65,6 +65,7 @@ class Assist:
         self.live, self.ws, self.said, self.start = None, None, [], None
         self.frames, self.acking, self.seq, self.links, self.last = [], True, 0, 0, None
         self.told = -9
+        self.storm = False  # 收得很慢，同时心跳很密
 
     # ---- 普通接口 ----
 
@@ -223,7 +224,18 @@ def routes():
         assist.down, assist.sent = down, 0
         assist.ws, assist.links = ws, assist.links + 1
         await assist.send("start", id=assist.live, **assist.start)
+
+        async def beats():
+            while not ws.closed:
+                if assist.storm:
+                    await ws.ping()
+                await asyncio.sleep(0.02)
+
+        beating = asyncio.create_task(beats())
+        beating.add_done_callback(lambda task: task.cancelled() or task.exception())
         async for message in ws:
+            if assist.storm:
+                await asyncio.sleep(0.15)
             if message.type != WSMsgType.BINARY:
                 check(message.type != WSMsgType.TEXT, "认完人以后没有不加密的")
                 continue
@@ -244,6 +256,7 @@ def routes():
                 assist.frames.append(head)
                 if assist.acking:
                     await assist.send("ack", n=head["n"])
+        beating.cancel()
         if assist.ws is ws:
             assist.ws = None
         return ws
@@ -1392,6 +1405,12 @@ async def live(out, shots):
         check(rate >= 14, f"1080p 缩到 1280 稳定 15 帧：{rate:.1f}")
         await speed("整屏一直在动，要 30 帧", mode="screen", fps=30)
         await speed("只看那个窗口，一直在动", mode="window", window=handle)
+        links, count, assist.storm = assist.links, len(assist.frames), True
+        rate = await speed("网络慢，心跳又密", mode="screen", max=1920, quality=80)
+        assist.storm = False
+        sizes = [one["size"] for one in assist.frames[count:] if one["size"] and one["w"] == 1920]
+        check(assist.links == links and rate > 2, f"慢的时候回应心跳不会弄坏画面，没有断：{rate:.1f} 帧/秒")
+        check(len(sizes) > 5 and min(sizes[-5:]) < sizes[0] * 0.8, f"跟不上就压小一点：{sizes[0] // 1024} → {sizes[-1] // 1024} KB")
         await target.tell("movie off")
         await asyncio.sleep(1)
         rate = await speed("画面不动", mode="screen")

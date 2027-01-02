@@ -107,7 +107,7 @@ namespace FoxranAssist
 
     public class Live
     {
-        const int DeadMs = 15000, SteadyMs = 20000;
+        const int DeadMs = 15000, SteadyMs = 20000, SendBuffer = 65536, Part = 32000;
         static readonly int[] Again = { 1000, 2000, 4000, 8000, 15000 };  // 断了隔多久再连；服务器只等 60 秒
 
         readonly Uri address;
@@ -221,7 +221,7 @@ namespace FoxranAssist
             using (var ws = new ClientWebSocket())
             {
                 ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
-                ws.Options.SetBuffer(16384, 65536);
+                ws.Options.SetBuffer(16384, SendBuffer);
                 using (var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token))
                 {
                     limit.CancelAfter(12000);
@@ -274,8 +274,21 @@ namespace FoxranAssist
             lock (sending)
                 return tail = tail.ContinueWith(before => {
                     // 编号跟着发送的顺序走，所以排到了才封
-                    return ws.State == WebSocketState.Open ? ws.SendAsync(new ArraySegment<byte>(way.Close(kind, data, length)), WebSocketMessageType.Binary, true, stop.Token) : Task.FromResult(true);
+                    return ws.State == WebSocketState.Open ? InParts(ws, way.Close(kind, data, length)) : Task.FromResult(true);
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+        }
+
+        /// <summary>
+        /// 一条消息切成几段发，每段都比发送缓冲小。一次交出去的比缓冲大，系统自己会分几次写；
+        /// 这时刚好要回应对面的心跳，.NET Framework 会把回应插进数据中间，对面当成坏数据断开。网越慢越容易撞上。
+        /// </summary>
+        async Task InParts(ClientWebSocket ws, byte[] data)
+        {
+            for (int at = 0; at < data.Length; at += Part)
+            {
+                int length = Math.Min(Part, data.Length - at);
+                await ws.SendAsync(new ArraySegment<byte>(data, at, length), WebSocketMessageType.Binary, at + length == data.Length, stop.Token).ConfigureAwait(false);
+            }
         }
 
         Task Say(Dictionary<string, object> data)
